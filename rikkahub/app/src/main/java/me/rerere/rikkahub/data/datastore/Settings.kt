@@ -45,17 +45,17 @@ data class Settings(
     val memoryModelId: Uuid? = null,
     val memoryModelReasoningLevel: ReasoningLevel = ReasoningLevel.AUTO,
     val imageGenerationModelId: Uuid = Uuid.random(),
-    val enableAutoTitle: Boolean = true,
+    val enableAutoTitle: Boolean = false,
     val titlePrompt: String = DEFAULT_TITLE_PROMPT,
     val translateModeId: Uuid = Uuid.random(),
     val translatePrompt: String = DEFAULT_TRANSLATION_PROMPT,
     val translateThinkingBudget: Int = 0,
     // 翻译页的目标语言，存 BCP 47 语言标签
     val translateTargetLanguage: String = "zh-CN",
-    val enableSuggestion: Boolean = true,
+    val enableSuggestion: Boolean = false,
     val suggestionPrompt: String = DEFAULT_SUGGESTION_PROMPT,
     // 回复结束后上下文占用达到聊天模型上下文窗口的 autoCompressThreshold 时自动压缩历史
-    val enableAutoCompress: Boolean = true,
+    val enableAutoCompress: Boolean = false,
     val autoCompressThreshold: Float = 0.8f,
     val ocrModelId: Uuid = Uuid.random(),
     val ocrPrompt: String = DEFAULT_OCR_PROMPT,
@@ -102,7 +102,7 @@ data class NetworkSetting(
     val proxyUrl: String = "",
     val proxyUsername: String = "",
     val proxyPassword: String = "",
-    val enableAutoRetry: Boolean = true,
+    val enableAutoRetry: Boolean = false,
 )
 
 @Serializable

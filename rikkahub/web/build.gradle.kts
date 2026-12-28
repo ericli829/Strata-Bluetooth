@@ -42,7 +42,7 @@ android {
 }
 
 tasks.named("preBuild") {
-    dependsOn(buildWebUi)
+    // No HTTP server frontend for the Bluetooth-only build.
 }
 
 dependencies {

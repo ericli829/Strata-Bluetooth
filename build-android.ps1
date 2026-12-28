@@ -1,40 +1,55 @@
-param([switch]$AcceptAndroidSdkLicense)
 $ErrorActionPreference='Stop'
 Set-Location $PSScriptRoot
 $tools=Join-Path $PSScriptRoot '.tools'
-New-Item -ItemType Directory -Force $tools | Out-Null
 $env:ANDROID_HOME=Join-Path $tools 'sdk'
 $env:ANDROID_USER_HOME=Join-Path $tools 'android-user'
 $env:GRADLE_USER_HOME=Join-Path $tools 'gradle-user'
-$env:JAVA_HOME=Join-Path $tools 'zulu17.66.19-ca-jdk17.0.19-win_x64'
+$env:JAVA_HOME=Join-Path $tools 'zulu21.50.19-ca-jdk21.0.11-win_x64'
 $env:Path="$env:JAVA_HOME\bin;$env:Path"
-function Install-Archive([string]$Url,[string]$Check,[string]$Hash=''){
-    if(Test-Path (Join-Path $tools $Check)){return}
+New-Item -ItemType Directory -Force $tools | Out-Null
+
+function Install-StrataTool([string]$Url,[string]$Check,[string]$Folder,[string]$Digest=''){
+    if(Test-Path (Join-Path $Folder $Check)){return}
     $zip=Join-Path $tools ($Url.Split('/')[-1])
-    Write-Output "Fetching $Url"
-    curl.exe -fLSs --retry 3 --connect-timeout 20 --max-time 1200 $Url -o $zip
+    Write-Output "Downloading $Url"
+    curl.exe --fail --silent --show-error --location --retry 3 --connect-timeout 20 --max-time 1500 $Url -o $zip
     if($LASTEXITCODE){throw "Download failed $LASTEXITCODE"}
-    if($Hash -and (Get-FileHash $zip).Hash -ne $Hash){throw 'Hash mismatch'}
-    tar.exe -xf $zip -C $tools
-    if($LASTEXITCODE){throw 'Extract failed'}
+    if($Digest){
+        $algorithm=if($Digest.Length -eq 40){'SHA1'}else{'SHA256'}
+        if((Get-FileHash $zip -Algorithm $algorithm).Hash -ne $Digest){throw 'Archive checksum mismatch'}
+    }
+    New-Item -ItemType Directory -Force $Folder | Out-Null
+    tar.exe -xf $zip -C $Folder
+    if($LASTEXITCODE){throw 'Extraction failure'}
 }
-Install-Archive 'https://cdn.azul.com/zulu/bin/zulu17.66.19-ca-jdk17.0.19-win_x64.zip' 'zulu17.66.19-ca-jdk17.0.19-win_x64\bin\javac.exe'
-Install-Archive 'https://downloads.gradle.org/distributions/gradle-8.9-bin.zip' 'gradle-8.9\bin\gradle.bat' 'd725d707bfabd4dfdc958c624003b3c80accc03f7037b5122c4b1d0ef15cecab'
-Install-Archive 'https://dl.google.com/android/repository/commandlinetools-win-11076708_latest.zip' 'cmdline-tools\bin\sdkmanager.bat'
-$proxyOptions=@()
+Install-StrataTool 'https://cdn.azul.com/zulu/bin/zulu21.50.19-ca-jdk21.0.11-win_x64.zip' 'zulu21.50.19-ca-jdk21.0.11-win_x64\bin\javac.exe' $tools
+Install-StrataTool 'https://downloads.gradle.org/distributions/gradle-9.6.0-bin.zip' 'gradle-9.6.0\bin\gradle.bat' $tools 'bbaeb2fef8710818cf0e261201dab964c572f92b942812df0c3620d62a529a01'
+Install-StrataTool 'https://dl.google.com/android/repository/commandlinetools-win-17093898_latest.zip' 'cmdline-tools\bin\sdkmanager.bat' "$tools\cli24" '967ec3b35648fec8bb5720e2745b04073767a1ce'
+$opts=@()
 if($env:HTTPS_PROXY){
-    $proxy=[uri]$env:HTTPS_PROXY
-    $proxyOptions=@('--proxy=http',"--proxy_host=$($proxy.Host)","--proxy_port=$($proxy.Port)")
-    $env:GRADLE_OPTS="-Dhttps.proxyHost=$($proxy.Host) -Dhttps.proxyPort=$($proxy.Port) -Dhttp.proxyHost=$($proxy.Host) -Dhttp.proxyPort=$($proxy.Port)"
+    $p=[uri]$env:HTTPS_PROXY
+    $opts=@('--proxy=http',"--proxy_host=$($p.Host)","--proxy_port=$($p.Port)")
+    $env:GRADLE_OPTS="-Dhttps.proxyHost=$($p.Host) -Dhttps.proxyPort=$($p.Port) -Dhttp.proxyHost=$($p.Host) -Dhttp.proxyPort=$($p.Port)"
 }
-if(!(Test-Path "$env:ANDROID_HOME\platforms\android-35\android.jar") -or !(Test-Path "$env:ANDROID_HOME\build-tools\35.0.0\aapt2.exe")){
-    if(!$AcceptAndroidSdkLicense){throw 'Android SDK license approval required'}
-    Write-Output 'Installing SDK 35'
-    New-Item -ItemType Directory -Force $env:ANDROID_HOME | Out-Null
-    @('y','y','y','y') | & "$tools\cmdline-tools\bin\sdkmanager.bat" "--sdk_root=$env:ANDROID_HOME" @proxyOptions 'platforms;android-35' 'build-tools;35.0.0' 'platform-tools'
-    if($LASTEXITCODE -or !(Test-Path "$env:ANDROID_HOME\platforms\android-35\android.jar")){throw 'SDK setup failed'}
+$packages=@('platforms;android-37.2','build-tools;37.0.0','cmake;3.22.1','ndk;29.0.14206865')
+$missing=@($packages | Where-Object {!(Test-Path (Join-Path $env:ANDROID_HOME ($_.Replace(';','\')+'\package.xml')))})
+if($missing.Count){
+    Write-Output "Installing $missing"
+    'n' | & "$tools\cli24\cmdline-tools\bin\sdkmanager.bat" "--sdk_root=$env:ANDROID_HOME" @opts @missing
+    if($LASTEXITCODE){throw 'SDK installation failed'}
+    foreach($package in $missing){
+        if(!(Test-Path (Join-Path $env:ANDROID_HOME ($package.Replace(';','\')+'\package.xml')))){throw "Missing $package"}
+    }
 }
-& "$tools\gradle-8.9\bin\gradle.bat" -p android --no-daemon --max-workers=3 --console=plain assembleDebug testDebugUnitTest
-if($LASTEXITCODE){throw 'Android build or test failure'}
-Get-ChildItem android\build\outputs\apk\debug\*.apk | Select-Object FullName,Length
-Write-Output 'BUILD AND TEST COMPLETE'
+& "$tools\gradle-9.6.0\bin\gradle.bat" -p rikkahub --no-daemon --no-configuration-cache --max-workers=3 --console=plain :app:assemblePlayDebug :app:testPlayDebugUnitTest --tests 'local.strata.*'
+if($LASTEXITCODE){throw 'RikkaHub build or test failed'}
+$apk=Get-ChildItem rikkahub\app\build\outputs\apk\play\debug\*.apk | Where-Object Name -Match 'arm64-v8a' | Select-Object -First 1
+if(!$apk){throw 'Missing ARM64 APK'}
+$bt="$env:ANDROID_HOME\build-tools\37.0.0"
+& "$bt\apksigner.bat" verify $apk.FullName
+if($LASTEXITCODE){throw 'APK signature verification failed'}
+$permissions=& "$bt\aapt.exe" dump permissions $apk.FullName
+if($LASTEXITCODE -or ($permissions -match 'android.permission.INTERNET') -or !($permissions -match 'android.permission.BLUETOOTH_CONNECT')){throw 'APK permission check failed'}
+New-Item -Type Directory -Force .tools\delivery | Out-Null
+Copy-Item $apk.FullName .tools\delivery\Strata-RikkaHub-arm64.apk -Force
+Write-Output 'RIKKAHUB BUILD, TESTS AND PERMISSIONS PASSED'

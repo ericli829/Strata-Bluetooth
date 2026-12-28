@@ -4,6 +4,7 @@ plugins {
 }
 
 android {
+    ndkVersion = "29.0.14206865"
     namespace = "me.rerere.workspace"
 
     defaultConfig {

@@ -9,12 +9,11 @@ plugins {
     alias(libs.plugins.kotlin.compose)
     alias(libs.plugins.kotlin.serialization)
     alias(libs.plugins.ksp)
-    alias(libs.plugins.google.services)
-    alias(libs.plugins.firebase.crashlytics)
     alias(libs.plugins.baselineprofile)
 }
 
 android {
+    ndkVersion = "29.0.14206865"
     namespace = "me.rerere.rikkahub"
     compileSdk {
         version = release(37) {
@@ -23,8 +22,8 @@ android {
     }
 
     defaultConfig {
-        applicationId = "me.rerere.rikkahub"
-        minSdk = 26
+        applicationId = "local.strata.rikkahub"
+        minSdk = 28
         targetSdk = 37
         versionCode = 203
         versionName = "3.4.1"
@@ -221,10 +220,6 @@ dependencies {
     implementation(libs.androidx.lifecycle.viewmodel.navigation3)
     implementation(libs.androidx.material3.adaptive.navigation3)
 
-    // Firebase
-    implementation(platform(libs.firebase.bom))
-    implementation(libs.firebase.analytics)
-    implementation(libs.firebase.crashlytics)
 
     // DataStore
     implementation(libs.androidx.datastore.preferences)
@@ -354,6 +349,7 @@ dependencies {
 
     // tests
     testImplementation(libs.junit)
+    testImplementation("org.json:json:20240303")
     testImplementation(libs.kotlinx.coroutines.test)
     androidTestImplementation(libs.androidx.junit)
     androidTestImplementation(libs.androidx.espresso.core)

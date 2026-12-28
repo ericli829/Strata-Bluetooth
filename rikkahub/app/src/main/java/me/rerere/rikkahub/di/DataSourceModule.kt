@@ -271,7 +271,9 @@ val dataSourceModule = module {
     }
 
     single {
-        ProviderManager(client = get(), context = get(), accountCredentials = get<ProviderAccountManager>())
+        ProviderManager(client = get(), context = get(), accountCredentials = get<ProviderAccountManager>()).apply {
+            registerProvider("strata", local.strata.StrataProvider)
+        }
     }
 
     single { BackupManager(context = get(), database = get(), settingsStore = get(), json = get()) }

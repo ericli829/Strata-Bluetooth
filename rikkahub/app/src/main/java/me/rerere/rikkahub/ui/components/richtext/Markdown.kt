@@ -175,14 +175,20 @@ fun MarkdownBlock(
                 )
             },
             image = { image, _ ->
-                ZoomableAsyncImage(
-                    model = rememberWorkspaceImageUrl(image.url),
-                    contentDescription = image.alt,
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(8.dp))
-                        .widthIn(min = 120.dp)
-                        .heightIn(min = 120.dp),
-                )
+                val source = local.strata.LocalPictures.current[image.url]
+                if (source == null) {
+                    Text(image.alt ?: "未登记的配图")
+                } else {
+                    Column {
+                        ZoomableAsyncImage(
+                            model = source,
+                            contentDescription = image.alt,
+                            modifier = Modifier.clip(RoundedCornerShape(8.dp))
+                                .widthIn(min = 120.dp).heightIn(min = 120.dp),
+                        )
+                        Text("手机配图 · " + image.alt.orEmpty())
+                    }
+                }
             },
             // 禁用 LaTeX 渲染时不注册公式组件，公式以等宽字体显示源码
             mathBlock = if (enableLatexRendering) {

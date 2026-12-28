@@ -1,6 +1,14 @@
 # Strata 蓝牙助手 · 开发预览
 
-## 启动
+## 当前前端 · RikkaHub
+
+主构建入口为 `./build-android.ps1`。源码基于 [RikkaHub 3.4.1](https://github.com/rikkahub/rikkahub/tree/a8857476b431214f26e055ecfde9572fcd5d787a)，遵循 [AGPL-3.0](rikkahub/LICENSE)。保留原生会话、分支、输入框、相册附件、公式和 Markdown 组件。变更位于 rikkahub/app/src/main/java/local/strata、供应商注册、聊天页和构建配置。上游源码包的两处非运行时技能文档软链接未在 Windows 解压。
+
+- 构建使用 JDK 21、Gradle 9.6、Android SDK 37.2、NDK 29 和 CMake 3.22.1，复用已接受的 Android SDK 许可。使用 Play 调试变体避免启用自更新、手机控制和全盘管理权限。关闭 Firebase 和 web-ui 构建，合并清单排除 INTERNET。脚本执行蓝牙流测试、签名和最终权限检查，通过后复制到 .tools/delivery/Strata-RikkaHub-arm64.apk。
+- 新包 local.strata.rikkahub.debug 和旧版使用不同数据目录，不会自动导入旧消息。先断开旧客户端，再在新聊天页选择「连接电脑」。蓝牙供应商默认选择电脑返回的第一个模型。配图用附件相册选择，在正文按顺序说明图片。模型接收文字和标识，未上传图片像素。电脑文件仍在独立确认面板中。
+- Windows 操作同下。旧版测试记录不能代表新版通过，待验证真机键盘、首段延迟、双图和断线。其他上游联网服务不可用。
+
+## 旧版启动和 Windows 配置
 
 1. 保持 Strata 原样运行。Windows 需要 .NET 9 Desktop Runtime。运行 windows/bin/release-package/Bridge.exe，保留同目录所有依赖。右击系统托盘图标，选择「自动识别 Strata 端口」，指定 Strata 安装目录下的 node/node.exe，随后设置 Strata API 密钥。自动模式每次请求只使用该程序唯一的 IPv4 回环监听端口，无法识别时拒绝请求。选择「设置回环端口」切换为手动模式，填写 Strata 对客户端公布的 API 地址端口。密钥存放在 Windows PasswordVault，留空保存可清除。配置更改会断开手机。右键选择「检查 Strata 连接」可单独验证密钥与模型列表，超时 6 秒。
 2. Android 9 以上安装 android/build/outputs/apk/debug/ 下的调试 APK。先在系统设置配对电脑，打开应用，允许附近设备和通知，点击已配对电脑，按地址选设备。电脑核对地址后确认。新版确认框会置顶，38 秒后自动拒绝。若错过可在手机重新选择电脑。仅允许一个绑定地址。使用系统认证加密 RFCOMM，UUID 为 bcca0ff8-a0ef-48fd-b4fb-e74cbe712071。应用宝引擎 5.10.8200.6974 自带 adb，尚未验证蓝牙透传或安装。建议用真机验证。
@@ -15,7 +23,7 @@
 ## 构建与复查
 
 - .NET SDK 9.0.311。项目根目录执行 `dotnet publish windows -c Release -o windows/bin/release-package`。离线测试 `dotnet run --project tests`，初次还原需 Windows SDK 引用包。硬件注册探测 `dotnet run --project tests -- --probe`，先退出托盘避免占用。模拟 Strata 使用 HttpMessageHandler。tests/LinkTests.cs 使用当前用户专属命名管道串联 Wire、Session、Strata 和 Files，模拟手机发帧，无网络监听。
-- PowerShell 7 执行 `./build-android.ps1`。初装须阅读 https://developer.android.com/studio/terms 并同意后加 -AcceptAndroidSdkLicense。JDK 17.0.19、Gradle 8.9、AGP 8.7.3、Kotlin 2.0.21、SDK 35，工具和缓存位于 .tools。失败查看 .tools/android.err.log 和 .tools/android.log。只在脚本进程内沿用现有代理下载工具。构建与单测均成功会输出 BUILD AND TEST COMPLETE。本机调试 APK 已通过 v2 签名校验，aapt 核对无 INTERNET 权限。未签正式发布证书。
+- PowerShell 7 执行 `./build-legacy.ps1`。初装须阅读 https://developer.android.com/studio/terms 并同意后加 -AcceptAndroidSdkLicense。JDK 17.0.19、Gradle 8.9、AGP 8.7.3、Kotlin 2.0.21、SDK 35，工具和缓存位于 .tools。失败查看 .tools/android.err.log 和 .tools/android.log。只在脚本进程内沿用现有代理下载工具。构建与单测均成功会输出 BUILD AND TEST COMPLETE。本机调试 APK 已通过 v2 签名校验，aapt 核对无 INTERNET 权限。未签正式发布证书。
 - 现场 Strata control 0.1.96，engine 0.1.94，ready 模型 qwen4-35b-a3b-gsq-rco-iq3_xxs-abliterated。本机客户端 API 经 Strata 主机 node.exe 提供，本次为 47831，重启后可能变化。内部引擎 18500 使用不同的鉴权，切勿将内部 ready.json 的端口作为客户端地址。使用 Windows 凭据中保存的密钥实测主机 /v1/models 返回 200，内部引擎返回 401。未更改推理配置。仅请求固定 127.0.0.1，禁用重定向和代理。Android 无 INTERNET 权限。
 - 候选 [RikkaHub](https://github.com/rikkahub/rikkahub/tree/a8857476b431214f26e055ecfde9572fcd5d787a) 和 [Revised](https://github.com/YaeNovin/Rikkahub-Revised/tree/672c82d3dd66eb1520781e920183b18ca860e974) 均标注 AGPL-3.0。链接记录检查时网页提交。未验证上游构建、依赖与图片实现，未复用源码。选择独立 Compose 前端以隔离文件确认和网络权限。Everything 安装目录存在，目录列表直接使用系统枚举。
 - 示例见 protocol/examples.json。头 16 KiB，块 32 KiB，历史 4 MiB。请求号会话内唯一，chat.part 顺序从零开始，chat.commit 带总 length。操作结果放 done.args，错误放 error.args.code，chat.delta 为 UTF-8 载荷。files.roots 和 files.list 返回 items，后者每页 7 项，next 为下次 offset 或 -1。file.confirm 关联原 prepare 请求及 ticket。每块等待一次 ack，ack 与 cancel 是引用原请求的无回复控制帧，seq 固定 0。服务端每请求独立计序。未实现优先队列、稳定快照游标或完整错误分类。

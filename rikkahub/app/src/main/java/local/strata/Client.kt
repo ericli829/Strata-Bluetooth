@@ -1,0 +1,108 @@
+package local.strata
+
+import android.content.Context
+import androidx.compose.runtime.*
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.flow
+import org.json.JSONObject
+import java.util.concurrent.Executors
+
+object Client {
+    lateinit var app: Context
+    var status by mutableStateOf("连接电脑")
+    var info by mutableStateOf("")
+    var model by mutableStateOf("")
+    var connected by mutableStateOf(false)
+    private var wire: Wire? = null
+    private var close: () -> Unit = {}
+    private val writer = Executors.newSingleThreadExecutor()
+    private data class Turn(val request: String, val output: Channel<String>)
+    private var turn: Turn? = null
+
+    private fun submit(block: (Wire) -> Unit) {
+        val w = wire ?: return
+        val stop = close
+        writer.execute { try { block(w) } catch (_: Exception) { stop() } }
+    }
+    fun send(op: String, r: String = id(), args: JSONObject = JSONObject()) =
+        submit { it.send(op, r, args) }
+
+    @Synchronized fun ready(w: Wire, stop: () -> Unit) {
+        wire = w
+        close = stop
+        connected = true
+        status = "蓝牙已连接"
+        info = "查询模型中"
+        send("models.list")
+    }
+    @Synchronized fun lost() {
+        wire = null
+        connected = false
+        model = ""
+        status = "蓝牙断开"
+        info = ""
+        turn?.output?.close(IllegalStateException("蓝牙断开，未自动重发"))
+        turn = null
+        Downloads.clear()
+    }
+    private fun errorText(code: String) = when (code) {
+        "AUTH_FAILED" -> "检查电脑端 Strata API 端口和密钥"
+        "UPSTREAM_UNAVAILABLE" -> "请检查电脑上的 Strata 模型"
+        "CANCELLED" -> "已停止接收"
+        "STALE_FILE", "EXPIRED" -> "文件已改变或授权过期，请重新选择"
+        else -> "请求失败 · $code"
+    }
+
+    fun stream(payload: ByteArray) = flow {
+        require(payload.size <= 4194304) { "消息历史超过 4 MiB" }
+        val t = Turn(id(), Channel(128))
+        synchronized(this@Client) {
+            check(connected && model.isNotBlank()) { "请先连接电脑并加载模型" }
+            check(turn == null) { "已有回答正在生成" }
+            turn = t
+            submit { w ->
+                var seq = 0
+                for (i in payload.indices step 32768) {
+                    w.send("chat.part", t.request, data = payload.copyOfRange(i, minOf(i + 32768, payload.size)), seq = seq++)
+                }
+                w.send("chat.commit", t.request, JSONObject().put("length", payload.size), seq = seq)
+            }
+        }
+        try {
+            for (delta in t.output) emit(delta)
+        } finally {
+            synchronized(this@Client) {
+                if (turn === t) {
+                    turn = null
+                    send("cancel", t.request)
+                }
+                t.output.cancel()
+            }
+        }
+    }
+
+    suspend fun receive(f: Frame) {
+        val error = if (f.op == "error") errorText(f.args.optString("code")) else null
+        if (error != null) info = error
+        if (f.args.has("models")) {
+            model = f.args.getJSONArray("models").optString(0)
+            info = if (model.isEmpty()) "未加载模型" else ""
+        }
+        val t = synchronized(this) { turn?.takeIf { it.request == f.request } }
+        if (t == null) {
+            Downloads.receive(f)
+            return
+        }
+        when (f.op) {
+            "chat.delta" -> try {
+                t.output.send(f.data.decodeToString())
+            } catch (_: kotlinx.coroutines.CancellationException) {
+                // The consumer has stopped while a delta was in flight.
+            }
+            "done", "error" -> synchronized(this) {
+                if (turn === t) turn = null
+                t.output.close(error?.let { IllegalStateException(it) })
+            }
+        }
+    }
+}

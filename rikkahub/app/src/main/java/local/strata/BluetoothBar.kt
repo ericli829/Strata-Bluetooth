@@ -1,0 +1,83 @@
+package local.strata
+
+import android.bluetooth.BluetoothManager
+import android.content.Intent
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts.RequestMultiplePermissions
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+
+@android.annotation.SuppressLint("MissingPermission")
+@Composable
+fun BluetoothBar(hasImages: Boolean) {
+    val ctx = LocalContext.current
+    var open by remember { mutableStateOf(false) }
+    var devices by remember { mutableStateOf(listOf<Pair<String,String>>()) }
+    fun choose() {
+        val adapter = ctx.getSystemService(BluetoothManager::class.java)?.adapter
+        if (adapter == null || !adapter.isEnabled) {
+            Client.info = "请开启经典蓝牙"
+            return
+        }
+        devices = adapter.bondedDevices.map { (it.name ?: "电脑") to it.address }
+        open = true
+    }
+    val permission = rememberLauncherForActivityResult(RequestMultiplePermissions()) {
+        if (it["android.permission.BLUETOOTH_CONNECT"] == true) choose()
+        else Client.info = "需要附近设备权限"
+    }
+    val service = Intent(ctx,Link::class.java)
+    if (open) {
+        AlertDialog(
+            onDismissRequest = { open = false },
+            title = { Text("已配对的电脑") },
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState())) {
+                    if (devices.isEmpty()) Text("先在系统蓝牙设置中配对电脑")
+                    for ((name, address) in devices) {
+                        FilledTonalButton(
+                            modifier = Modifier.fillMaxWidth(),
+                            onClick = {
+                                open = false
+                                ctx.startForegroundService(service.putExtra("address", address))
+                            },
+                        ) { Text("$name · $address") }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { open = false }) { Text("关闭") } },
+        )
+    }
+    if (Downloads.show) Downloads.Panel()
+    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        FilledTonalButton(onClick = {
+            if (Client.connected || Client.status.startsWith("连接中")) ctx.stopService(service)
+            else if (Build.VERSION.SDK_INT >= 31) {
+                val permissions = mutableListOf("android.permission.BLUETOOTH_CONNECT")
+                if (Build.VERSION.SDK_INT >= 33) permissions.add("android.permission.POST_NOTIFICATIONS")
+                permission.launch(permissions.toTypedArray())
+            } else choose()
+        }) { Text(if (Client.connected) "断开蓝牙" else Client.status) }
+        if (Client.connected) {
+            TextButton(onClick = { Client.send("models.list") }) {
+                Text(Client.model.ifBlank { "刷新模型" }, Modifier.widthIn(max = 135.dp),
+                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+            TextButton(onClick = {
+                Downloads.show = true
+                if (Downloads.active.isEmpty()) Downloads.list()
+            }) { Text(if (Downloads.active.isEmpty()) "电脑文件" else "下载中") }
+        }
+    }
+    if (Client.info.isNotBlank()) Text(Client.info, style = MaterialTheme.typography.labelMedium)
+    if (hasImages) Text("按附件顺序描述配图，模型只收到文字和编号", style = MaterialTheme.typography.labelMedium)
+}

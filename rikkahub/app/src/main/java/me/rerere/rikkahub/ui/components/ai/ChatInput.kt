@@ -232,6 +232,7 @@ fun ChatInput(
                 .padding(bottom = 8.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
+            local.strata.BluetoothBar(state.messageContent.any { it is me.rerere.ai.ui.UIMessagePart.Image })
             MessageQueuePanel(
                 state = messageQueue,
                 onRemove = onRemoveQueuedMessage,
