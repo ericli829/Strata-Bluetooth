@@ -19,7 +19,11 @@ class Tray : ApplicationContext
     string? peer;
     readonly Dictionary<string,string> shares;
     const string Vault="StrataBluetooth";
-    int Port => (int)(settings.GetValue("Port")??18500);
+    int Port => (int)(settings.GetValue("Port")??0);
+    Strata CreateApi(Action<string> status){
+        var path=settings.GetValue("HostExecutable") as string;
+        return new Strata(Port,Key(),status,resolve:path==null?null:()=>HostPort.Resolve(path));
+    }
     string Key(){
         try{var c=new PasswordVault().Retrieve(Vault,"local");c.RetrievePassword();return c.Password;}
         catch{return "";}
@@ -47,7 +51,7 @@ class Tray : ApplicationContext
             model.Text="正在查询本机模型…";
             try{
                 using var timeout=new CancellationTokenSource(TimeSpan.FromSeconds(6));
-                using var check=new Strata(Port,Key(),_=>{});
+                using var check=CreateApi(_=>{});
                 var names=await check.Models(timeout.Token);
                 model.Text="可用 · "+names[0];
             }catch(InvalidOperationException e)when(e.Message=="AUTH_FAILED"){
@@ -55,9 +59,19 @@ class Tray : ApplicationContext
             }catch{model.Text="模型不可用，请检查端口和 Strata";}
             if(icon.Visible)icon.ShowBalloonTip(4000,"Strata",model.Text,ToolTipIcon.Info);
         });
+        menu.Items.Add("自动识别 Strata 端口…",null,(_,_)=>{
+            using var dialog=new OpenFileDialog{Title="选择 Strata 安装目录下的 node\\node.exe",Filter="Strata 主机|node.exe"};
+            if(dialog.ShowDialog()!=DialogResult.OK)return;
+            try{
+                var detected=HostPort.Resolve(dialog.FileName);
+                settings.SetValue("HostExecutable",dialog.FileName);
+                model.Text=$"已识别本机端口 {detected}，请刷新模型";
+                active?.Cancel();
+            }catch(HttpRequestException){MessageBox.Show("没有找到唯一的回环监听端口，请先启动 Strata。");}
+        });
         menu.Items.Add("设置回环端口",null,(_,_)=>{
             if(ushort.TryParse(Interaction.InputBox("127.0.0.1 端口","Strata",Port.ToString()),out var p)&&p>0){
-                settings.SetValue("Port",(int)p);active?.Cancel();
+                settings.DeleteValue("HostExecutable",false);settings.SetValue("Port",(int)p);active?.Cancel();
             }
         });
         menu.Items.Add("设置 API 密钥",null,(_,_)=>{
@@ -151,7 +165,7 @@ class Tray : ApplicationContext
             TraceStage("bound");
             state.Text="已绑定，等待手机握手";
             var wire=new Wire(socket.InputStream.AsStreamForRead(),socket.OutputStream.AsStreamForWrite());
-            using var api=new Strata(Port,Key(),name=>ui.BeginInvoke(()=>model.Text=name));
+            using var api=CreateApi(name=>ui.BeginInvoke(()=>model.Text=name));
             var session=new Session(wire,api,new Files(new(shares)),stage=>{
                 TraceStage(stage);
                 ui.BeginInvoke(()=>{

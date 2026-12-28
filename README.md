@@ -2,7 +2,7 @@
 
 ## 启动
 
-1. 保持 Strata 原样运行。Windows 需要 .NET 9 Desktop Runtime。运行 windows/bin/release-package/Bridge.exe，保留同目录所有依赖。右击系统托盘图标，设置回环端口（本次检测为 18500）及 Strata API 密钥。密钥存放在 Windows PasswordVault，留空保存可清除。配置更改会断开手机。右键选择「检查 Strata 连接」可单独验证密钥与模型列表，超时 6 秒。
+1. 保持 Strata 原样运行。Windows 需要 .NET 9 Desktop Runtime。运行 windows/bin/release-package/Bridge.exe，保留同目录所有依赖。右击系统托盘图标，选择「自动识别 Strata 端口」，指定 Strata 安装目录下的 node/node.exe，随后设置 Strata API 密钥。自动模式每次请求只使用该程序唯一的 IPv4 回环监听端口，无法识别时拒绝请求。选择「设置回环端口」切换为手动模式，填写 Strata 对客户端公布的 API 地址端口。密钥存放在 Windows PasswordVault，留空保存可清除。配置更改会断开手机。右键选择「检查 Strata 连接」可单独验证密钥与模型列表，超时 6 秒。
 2. Android 9 以上安装 android/build/outputs/apk/debug/ 下的调试 APK。先在系统设置配对电脑，打开应用，允许附近设备和通知，点击已配对电脑，按地址选设备。电脑核对地址后确认。新版确认框会置顶，38 秒后自动拒绝。若错过可在手机重新选择电脑。仅允许一个绑定地址。使用系统认证加密 RFCOMM，UUID 为 bcca0ff8-a0ef-48fd-b4fb-e74cbe712071。应用宝引擎 5.10.8200.6974 自带 adb，尚未验证蓝牙透传或安装。建议用真机验证。
 3. 默认采用返回的第一个模型。发送、停止、长按选择复制、重试。单个本地会话，清空会删除当前历史及应用私有配图。配图按钮选手机图片并填写说明，可连续加入两张，再要求模型按说明在回答中插图。模型仅收到编号及说明。双指缩放，点击退出。外链只显示替代文字。
 4. 托盘添加本地固定盘目录及别名，仅本次运行生效。手机点电脑文件，进入目录，输入名称片段后点击名称、日期、大小或类型刷新排序。选择文件后点下载，选新文件位置，核对后 60 秒内确认。建议只用本地存储，避免云提供商同步。取消时尝试删除选择器创建的残留文件，失败需手动检查。下载不会加入聊天。托盘撤销目录即断开。手机断开按钮或通知可结束重连。电脑立即断开后手机可能再次连接，永久解除需解除绑定并拒绝新的请求。
@@ -16,7 +16,7 @@
 
 - .NET SDK 9.0.311。项目根目录执行 `dotnet publish windows -c Release -o windows/bin/release-package`。离线测试 `dotnet run --project tests`，初次还原需 Windows SDK 引用包。硬件注册探测 `dotnet run --project tests -- --probe`，先退出托盘避免占用。模拟 Strata 使用 HttpMessageHandler。tests/LinkTests.cs 使用当前用户专属命名管道串联 Wire、Session、Strata 和 Files，模拟手机发帧，无网络监听。
 - PowerShell 7 执行 `./build-android.ps1`。初装须阅读 https://developer.android.com/studio/terms 并同意后加 -AcceptAndroidSdkLicense。JDK 17.0.19、Gradle 8.9、AGP 8.7.3、Kotlin 2.0.21、SDK 35，工具和缓存位于 .tools。失败查看 .tools/android.err.log 和 .tools/android.log。只在脚本进程内沿用现有代理下载工具。构建与单测均成功会输出 BUILD AND TEST COMPLETE。本机调试 APK 已通过 v2 签名校验，aapt 核对无 INTERNET 权限。未签正式发布证书。
-- 现场 Strata control 0.1.96，engine 0.1.94，ready 模型 qwen4-35b-a3b-gsq-rco-iq3_xxs-abliterated。未认证 GET /v1/models 返回 401，安装源码 serve/server.py 支持 Bearer 及 /v1/chat/completions。没有读取密钥或更改推理配置。仅请求固定 127.0.0.1，禁用重定向和代理。Android 无 INTERNET 权限。
+- 现场 Strata control 0.1.96，engine 0.1.94，ready 模型 qwen4-35b-a3b-gsq-rco-iq3_xxs-abliterated。本机客户端 API 经 Strata 主机 node.exe 提供，本次为 47831，重启后可能变化。内部引擎 18500 使用不同的鉴权，切勿将内部 ready.json 的端口作为客户端地址。使用 Windows 凭据中保存的密钥实测主机 /v1/models 返回 200，内部引擎返回 401。未更改推理配置。仅请求固定 127.0.0.1，禁用重定向和代理。Android 无 INTERNET 权限。
 - 候选 [RikkaHub](https://github.com/rikkahub/rikkahub/tree/a8857476b431214f26e055ecfde9572fcd5d787a) 和 [Revised](https://github.com/YaeNovin/Rikkahub-Revised/tree/672c82d3dd66eb1520781e920183b18ca860e974) 均标注 AGPL-3.0。链接记录检查时网页提交。未验证上游构建、依赖与图片实现，未复用源码。选择独立 Compose 前端以隔离文件确认和网络权限。Everything 安装目录存在，目录列表直接使用系统枚举。
 - 示例见 protocol/examples.json。头 16 KiB，块 32 KiB，历史 4 MiB。请求号会话内唯一，chat.part 顺序从零开始，chat.commit 带总 length。操作结果放 done.args，错误放 error.args.code，chat.delta 为 UTF-8 载荷。files.roots 和 files.list 返回 items，后者每页 7 项，next 为下次 offset 或 -1。file.confirm 关联原 prepare 请求及 ticket。每块等待一次 ack，ack 与 cancel 是引用原请求的无回复控制帧，seq 固定 0。服务端每请求独立计序。未实现优先队列、稳定快照游标或完整错误分类。
 
@@ -27,7 +27,7 @@
 |01|iQOO Neo9S Pro+（Android 16）真机已验证专用 RFCOMM、首次绑定、重连握手及模型列表请求。Android 在探测时报告 bredr_authenticated 和 bredr_encrypted 均为 T。Windows 在认证监听器上收到的连接属性显示 PlainSocket，因此在监听器强制加密，校验蓝牙来源、系统配对和绑定地址。待真机联网与离线聊天、路由对比。|
 |02|代码检查配对状态和地址。待测试陌生手机、解绑和授权边界。未启用代理。|
 |03|离线通过随机拆分、合并帧、中文表情、二进制、超长和残帧、多行 SSE。模拟会话重放 chat.commit 已拒绝，仅提交一次。|
-|04|模拟 SSE 取消通过。待填密钥后两轮对话、停止、熄屏五分钟与重连。停止仅保证不再接收，未核实算力释放。|
+|04|模拟 SSE 取消通过。真机两轮真实对话及停止接收已通过。第一轮 17+25 得 42，第二轮 +18 得 60，观察到流式追加。第三轮点击停止后手机显示已停止接收。熄屏五分钟与重连待测。停止仅保证不再接收，未核实算力释放。|
 |05|临时 1001 项目录分页和中文搜索通过。无权项、同名项及大目录耗时待测。|
 |06|拒绝、过期、重放、越界字符串均已测，拒绝与过期正文读取计数为零。跨会话确认、伪造挑战、130 次过期回收及模拟链路正文帧检查通过，待蓝牙抓帧复核。|
 |07|同名同内容替换及取消后不再读下一块通过。联接和托盘撤销时序待真机验证。|

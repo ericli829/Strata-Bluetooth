@@ -3,13 +3,16 @@ using System.Net.Http.Json;
 using System.Text.Json;
 using System.Text;
 
-class Strata(int port,string key,Action<string> status,HttpMessageHandler? mock=null):IDisposable
+class Strata(int port,string key,Action<string> status,HttpMessageHandler? mock=null,Func<int>? resolve=null):IDisposable
 {
     readonly HttpClient http=new(mock??new HttpClientHandler{UseProxy=false,AllowAutoRedirect=false,UseCookies=false}){
-        BaseAddress=new Uri($"http://127.0.0.1:{port}/v1/"),Timeout=TimeSpan.FromMinutes(5)};
+        Timeout=TimeSpan.FromMinutes(5)};
     string[] models=[];
     public void Dispose()=>http.Dispose();
     async Task<HttpResponseMessage> Call(HttpRequestMessage req,CancellationToken ct){
+        int target=resolve?.Invoke()??port;
+        if(target is <1 or >65535)throw new HttpRequestException();
+        req.RequestUri=new Uri($"http://127.0.0.1:{target}/v1/{req.RequestUri!.OriginalString}");
         if(key!="")req.Headers.Authorization=new("Bearer",key);
         var r=await http.SendAsync(req,HttpCompletionOption.ResponseHeadersRead,ct);
         if(r.IsSuccessStatusCode)return r;

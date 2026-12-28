@@ -3,6 +3,12 @@ using System.Text;
 using System.Security.Cryptography;
 using System.Net;
 
+if(args is ["--host",var executable]){
+    Console.WriteLine($"Detected loopback port {HostPort.Resolve(executable)}");
+    try{HostPort.Resolve(executable+".missing");throw new Exception("unexpected fallback");}
+    catch(HttpRequestException){Console.WriteLine("PASS no fallback for unknown executable");}
+    return;
+}
 if(args.Contains("--probe")){
     var id=Windows.Devices.Bluetooth.Rfcomm.RfcommServiceId.FromUuid(Guid.Parse("bcca0ff8-a0ef-48fd-b4fb-e74cbe712071"));
     var p=await Windows.Devices.Bluetooth.Rfcomm.RfcommServiceProvider.CreateAsync(id).AsTask().WaitAsync(TimeSpan.FromSeconds(5));
