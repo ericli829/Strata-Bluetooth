@@ -11,13 +11,29 @@ New-Item -ItemType Directory -Force $tools | Out-Null
 function Install-StrataTool([string]$Url,[string]$Check,[string]$Folder,[string]$Digest=''){
     if(Test-Path (Join-Path $Folder $Check)){return}
     $zip=Join-Path $tools ($Url.Split('/')[-1])
-    Write-Output "Downloading $Url"
-    curl.exe --fail --silent --show-error --location --retry 3 --connect-timeout 20 --max-time 1500 $Url -o $zip
-    if($LASTEXITCODE){throw "Download failed $LASTEXITCODE"}
-    if($Digest){
-        $algorithm=if($Digest.Length -eq 40){'SHA1'}else{'SHA256'}
-        if((Get-FileHash $zip -Algorithm $algorithm).Hash -ne $Digest){throw 'Archive checksum mismatch'}
+    $sources=@($Url)
+    if($Url -eq 'https://downloads.gradle.org/distributions/gradle-9.6.0-bin.zip' -and $Digest.Length -eq 64){
+        $sources=@('https://mirrors.huaweicloud.com/gradle/gradle-9.6.0-bin.zip',
+                   'https://mirrors.cloud.tencent.com/gradle/gradle-9.6.0-bin.zip',$Url)
     }
+    $valid=$false
+    foreach($source in $sources){
+        Write-Output "Downloading $source"
+        curl.exe --fail --silent --show-error --location --proto '=https' --retry 2 --retry-all-errors --connect-timeout 20 --max-time 1500 $source -o "$zip.part"
+        if($LASTEXITCODE){Write-Warning "Download failed $LASTEXITCODE";continue}
+        if($Digest){
+            $algorithm=if($Digest.Length -eq 40){'SHA1'}else{'SHA256'}
+            if((Get-FileHash "$zip.part" -Algorithm $algorithm).Hash -ne $Digest){
+                Write-Warning 'Archive checksum mismatch'
+                continue
+            }
+            Write-Output "Verified $algorithm"
+        }
+        Move-Item -LiteralPath "$zip.part" -Destination $zip -Force
+        $valid=$true
+        break
+    }
+    if(!$valid){throw "Could not download a valid archive for $Check"}
     New-Item -ItemType Directory -Force $Folder | Out-Null
     tar.exe -xf $zip -C $Folder
     if($LASTEXITCODE){throw 'Extraction failure'}
