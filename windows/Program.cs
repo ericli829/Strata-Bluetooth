@@ -100,6 +100,33 @@ class Tray : ApplicationContext
             TraceStage("listening");
         }catch(Exception ex){TraceStage($"listen_failed {ex.HResult:X}");state.Text=$"蓝牙注册失败 {ex.HResult:X}";icon.ShowBalloonTip(5000,"Strata",state.Text,ToolTipIcon.Error);}
     }
+    static bool ConfirmDevice(string name,string address,CancellationToken token){
+        using var dialog=new Form{
+            Text="首次绑定",TopMost=true,StartPosition=FormStartPosition.CenterScreen,
+            FormBorderStyle=FormBorderStyle.FixedDialog,MaximizeBox=false,MinimizeBox=false,
+            ClientSize=new Size(470,200),AutoScaleMode=AutoScaleMode.Dpi
+        };
+        var prompt=new Label{Dock=DockStyle.Fill,Padding=new Padding(16),UseMnemonic=false,
+            Text=$"允许以下设备访问聊天和授权目录吗？\n\n{name}\n蓝牙地址  {address}"};
+        var accept=new Button{Text="允许绑定",DialogResult=DialogResult.Yes,AutoSize=true};
+        var reject=new Button{Text="拒绝",DialogResult=DialogResult.No,AutoSize=true};
+        var buttons=new FlowLayoutPanel{Dock=DockStyle.Bottom,Height=54,Padding=new Padding(8),FlowDirection=FlowDirection.RightToLeft};
+        buttons.Controls.AddRange([reject,accept]);
+        dialog.Controls.AddRange([prompt,buttons]);
+        dialog.CancelButton=reject;
+        dialog.Shown+=(_,_)=>{dialog.Activate();reject.Focus();};
+        var deadline=Environment.TickCount64+38000;
+        using var timer=new System.Windows.Forms.Timer{Interval=250};
+        timer.Tick+=(_,_)=>{
+            long remaining=deadline-Environment.TickCount64;
+            if(remaining<=0||token.IsCancellationRequested){
+                TraceStage("binding_timeout");
+                dialog.DialogResult=DialogResult.Cancel;
+            }else dialog.Text=$"首次绑定 · {(remaining+999)/1000} 秒后自动拒绝";
+        };
+        timer.Start();
+        return dialog.ShowDialog()==DialogResult.Yes && !token.IsCancellationRequested && Environment.TickCount64<deadline;
+    }
     async void Accept(StreamSocket socket){
         using var conn=socket;
         if(active!=null){TraceStage("busy");return;}
@@ -118,7 +145,7 @@ class Tray : ApplicationContext
             if(device==null||device.BluetoothAddress==0||!device.DeviceInformation.Pairing.IsPaired){TraceStage("not_paired");return;}
             TraceStage("paired");
             peer=device.BluetoothAddress.ToString("X12");
-            if(settings.GetValue("Device")==null && MessageBox.Show($"允许 {device.Name} [{peer}] 访问聊天及授权目录？","首次绑定",MessageBoxButtons.YesNo,MessageBoxIcon.Question,MessageBoxDefaultButton.Button2)==DialogResult.Yes && !stop.IsCancellationRequested)
+            if(settings.GetValue("Device")==null && ConfirmDevice(device.Name,peer,stop.Token))
                 settings.SetValue("Device",peer);
             if(peer!=settings.GetValue("Device") as string){TraceStage("binding_rejected");return;}
             TraceStage("bound");
