@@ -75,6 +75,16 @@ try{
     await Reject(()=>files.Download(Ticket(Find("夜视")),"r",(_,_)=>{cancel.Cancel();return Task.CompletedTask;},cancel.Token));
     Check(files.Reads==4);
     Console.WriteLine("PASS empty and multi-block SHA256, replay, mid-transfer abort");
+    // Expired challenges must not exhaust the session's outstanding ticket limit.
+    long clock=0;
+    files.Now=()=>clock;
+    for(int i=0;i<130;i++){Ticket(id);clock+=60001;}
+    Check(files.Reads==4);
+    var another=new Files(new(){["测试"]=root});
+    await Reject(()=>another.Download(Ticket(id),"r",(_,_)=>Task.CompletedTask,ct));
+    Check(another.Reads==0);
+    Console.WriteLine("PASS expired ticket reclamation and cross-session denial");
+    await LinkTests.Run(root);
 }finally{Directory.Delete(root,true);}
 
 class Fragments:MemoryStream{
@@ -88,4 +98,3 @@ class Mock:HttpMessageHandler{
         return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK){Content=new StreamContent(s)});
     }
 }
-

@@ -13,6 +13,7 @@ class Session(Wire wire,Strata api,Files files)
     public async Task Run(CancellationToken ct){
         using var link=CancellationTokenSource.CreateLinkedTokenSource(ct);
         var token=link.Token;
+        var workers=new List<Task>();
         try{
             while(true){
                 using var idle=CancellationTokenSource.CreateLinkedTokenSource(token);
@@ -25,7 +26,9 @@ class Session(Wire wire,Strata api,Files files)
                     continue;
                 }
                 if(f.op=="cancel"){
-                    if(jobs.TryGetValue(r,out var job))job.Cancel();
+                    if(jobs.TryGetValue(r,out var job)){
+                        lock(job)if(jobs.ContainsKey(r))job.Cancel();
+                    }
                     if(assembling==r){assembling=null;parts.SetLength(0);await wire.Send("error",r,0,new{code="CANCELLED"},[],token);}
                     continue;
                 }
@@ -44,15 +47,20 @@ class Session(Wire wire,Strata api,Files files)
                     await wire.Send(f.op=="ping"?"pong":f.op,r,0,new{maxBlock=32768},f.body,token);continue;
                 }
                 var source=CancellationTokenSource.CreateLinkedTokenSource(token);
-                source.CancelAfter(TimeSpan.FromMinutes(10));
+                // Transfers have a per-block ACK timeout and a link heartbeat.
+                if(f.op!="file.confirm")source.CancelAfter(TimeSpan.FromMinutes(10));
                 if(jobs.Count>=8||!jobs.TryAdd(r,source))throw new InvalidDataException();
-                _=Task.Run(async ()=>{
+                workers.RemoveAll(worker=>worker.IsCompleted);
+                workers.Add(Task.Run(async ()=>{
                     try{await Process(f,source.Token,token);}
                     catch{link.Cancel();}
-                    finally{jobs.TryRemove(r,out _);}
-                });
+                    finally{lock(source){jobs.TryRemove(r,out _);source.Dispose();}}
+                }));
             }
-        }finally{link.Cancel();}
+        }finally{
+            link.Cancel();
+            await Task.WhenAll(workers);
+        }
     }
     async Task Process(Frame f,CancellationToken ct,CancellationToken link){
         int seq=0;
@@ -89,6 +97,7 @@ class Session(Wire wire,Strata api,Files files)
             ct.ThrowIfCancellationRequested();
         }catch(Exception e){
             var code=ct.IsCancellationRequested?"CANCELLED":e switch{
+                TimeoutException=>"LINK_LOST",
                 IOException{Message:"EXPIRED" or "STALE_FILE"}=>e.Message,
                 InvalidOperationException{Message:"AUTH_FAILED"}=>"AUTH_FAILED",
                 HttpRequestException or InvalidOperationException=>"UPSTREAM_UNAVAILABLE",
@@ -98,4 +107,3 @@ class Session(Wire wire,Strata api,Files files)
         await Send("done",result);
     }
 }
-

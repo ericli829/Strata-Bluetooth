@@ -1,0 +1,105 @@
+using System.IO.Pipes;
+using System.Net;
+using System.Text;
+using System.Security.Cryptography;
+
+static class LinkTests
+{
+    // A deterministic upstream that stalls after one SSE delta until cancelled.
+    sealed class Upstream : HttpMessageHandler
+    {
+        public int Posts;
+        public int Mode;
+        public readonly TaskCompletionSource Stopped = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request,CancellationToken ct){
+            if(Mode==1)return new(HttpStatusCode.Unauthorized);
+            if(Mode==2)throw new HttpRequestException();
+            if(request.Method==HttpMethod.Get)
+                return new(HttpStatusCode.OK){Content=new StringContent("""{"data":[{"id":"test"}]}""")};
+            Posts++;
+            var body=await request.Content!.ReadAsStringAsync(ct);
+            if(body.Contains("private.bin")||!body.Contains("question"))throw new InvalidDataException();
+            return new(HttpStatusCode.OK){Content=new StreamContent(new Pending(Stopped))};
+        }
+    }
+    sealed class Pending(TaskCompletionSource stopped):MemoryStream("data: {\"choices\":[{\"delta\":{\"content\":\"第一段🙂\"}}]}\n\n"u8.ToArray()){
+        public override async ValueTask<int> ReadAsync(Memory<byte> data,CancellationToken token=default){
+            if(Position<Length)return await base.ReadAsync(data,token);
+            await Task.Delay(Timeout.Infinite,token);
+            return 0;
+        }
+        protected override void Dispose(bool disposing){stopped.TrySetResult();base.Dispose(disposing);}
+    }
+    static void Assert(bool b){if(!b)throw new InvalidDataException("Unexpected protocol result");}
+    public static async Task Run(string root){
+        using var timeout=new CancellationTokenSource(TimeSpan.FromSeconds(8));
+        var ct=timeout.Token;
+        var name=Guid.NewGuid().ToString("N");
+        using var server=new NamedPipeServerStream(name,PipeDirection.InOut,1,PipeTransmissionMode.Byte,PipeOptions.Asynchronous|PipeOptions.CurrentUserOnly);
+        using var phone=new NamedPipeClientStream(".",name,PipeDirection.InOut,PipeOptions.Asynchronous);
+        var connected=server.WaitForConnectionAsync(ct);
+        await phone.ConnectAsync(ct);await connected;
+        var wire=new Wire(phone,phone);
+        var mock=new Upstream();
+        using var api=new Strata(18500,"",_=>{},mock);
+        var files=new Files(new(){["test"]=root});
+        var session=new Session(new Wire(server,server),api,files).Run(ct);
+        Task Send(string op,string r,object? args=null,byte[]? body=null,int seq=0)
+            =>wire.Send(op,r,seq,args??new{},body??[],ct);
+        async Task<Frame> Read(string op,string r,int seq=0){
+            var f=await wire.Read(ct);
+            Assert(f.request==r&&f.op==op&&f.seq==seq);
+            if(op!="file.chunk"&&op!="chat.delta")Assert(f.body.Length==0);
+            return f;
+        }
+        await Send("hello","h");await Read("hello","h");
+        foreach(var (mode,code) in new[]{(1,"AUTH_FAILED"),(2,"UPSTREAM_UNAVAILABLE")}){
+            mock.Mode=mode;
+            await Send("models.list",code);
+            Assert((await Read("error",code)).args.GetProperty("code").GetString()==code);
+        }
+        mock.Mode=0;
+        await Send("models.list","m");await Read("done","m");
+        var data=RandomNumberGenerator.GetBytes(65539);
+        File.WriteAllBytes(Path.Combine(root,"private.bin"),data);
+        await Send("files.roots","roots");
+        var dir=(await Read("done","roots")).args.GetProperty("items")[0].GetProperty("id").GetString();
+        await Send("files.list","ls",new{dir,q="private",sort="name",offset=0});
+        var id=(await Read("done","ls")).args.GetProperty("items")[0].GetProperty("id").GetString();
+        await Send("file.prepare","p",new{id});
+        var ticket=(await Read("done","p")).args;
+        await Send("file.confirm","forged",new{request="p",ticket="invalid"});
+        await Read("error","forged");
+        Assert(files.Reads==0);
+        await Send("file.confirm","d",ticket);
+        var first=await Read("file.chunk","d");
+        Assert(first.body.SequenceEqual(data.Take(32768)));
+        var payload=Encoding.UTF8.GetBytes("""{"model":"test","messages":[{"role":"user","content":"question🙂"}]}""");
+        int cut=payload.Length-6;
+        await Send("chat.part","c",body:payload[..cut]);
+        await Send("chat.part","c",body:payload[cut..],seq:1);
+        await Send("chat.commit","c",new{length=payload.Length},seq:2);
+        Assert(Encoding.UTF8.GetString((await Read("chat.delta","c")).body)=="第一段🙂");
+        await Send("cancel","c");
+        Assert((await Read("error","c",1)).args.GetProperty("code").GetString()=="CANCELLED");
+        await mock.Stopped.Task.WaitAsync(ct);
+        await Send("ack","d",new{offset=1});
+        await Send("ping","ping");await Read("pong","ping");
+        Assert(files.Reads==1);
+        int at=first.body.Length;
+        for(int seq=1;seq<=2;seq++){
+            await Send("ack","d",new{offset=at});
+            var f=await Read("file.chunk","d",seq);
+            Assert(f.args.GetProperty("offset").GetInt32()==at&&f.body.SequenceEqual(data.Skip(at).Take(32768)));
+            at+=f.body.Length;
+        }
+        await Send("ack","d",new{offset=at});
+        Assert((await Read("done","d",3)).args.GetProperty("sha256").GetString()==Convert.ToHexString(SHA256.HashData(data)));
+        await Send("file.confirm","replay",ticket);await Read("error","replay");
+        Assert(files.Reads==3);
+        await Send("chat.commit","c",new{length=payload.Length},seq:2);
+        try{await session;throw new Exception("Replay accepted");}catch(InvalidDataException){}
+        Assert(mock.Posts==1);
+        Console.WriteLine("PASS duplex session: auth/offline, forged ticket, concurrent chat stop, ACK window, digest, replay");
+    }
+}

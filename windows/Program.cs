@@ -43,6 +43,18 @@ class Tray : ApplicationContext
         menu.Items.Add(folders);
         menu.Items.Add(state);
         menu.Items.Add(model);
+        menu.Items.Add("检查 Strata 连接",null,async (_,_)=>{
+            model.Text="正在查询本机模型…";
+            try{
+                using var timeout=new CancellationTokenSource(TimeSpan.FromSeconds(6));
+                using var check=new Strata(Port,Key(),_=>{});
+                var names=await check.Models(timeout.Token);
+                model.Text="可用 · "+names[0];
+            }catch(InvalidOperationException e)when(e.Message=="AUTH_FAILED"){
+                model.Text="鉴权失败，请设置 API 密钥";
+            }catch{model.Text="模型不可用，请检查端口和 Strata";}
+            if(icon.Visible)icon.ShowBalloonTip(4000,"Strata",model.Text,ToolTipIcon.Info);
+        });
         menu.Items.Add("设置回环端口",null,(_,_)=>{
             if(ushort.TryParse(Interaction.InputBox("127.0.0.1 端口","Strata",Port.ToString()),out var p)&&p>0){
                 settings.SetValue("Port",(int)p);active?.Cancel();
@@ -54,9 +66,11 @@ class Tray : ApplicationContext
             var ok=new Button{Text="保存",Dock=DockStyle.Bottom,DialogResult=DialogResult.OK};
             dialog.Controls.AddRange([box,ok]);
             if(dialog.ShowDialog()!=DialogResult.OK)return;
-            var vault=new PasswordVault();
-            if(box.Text.Length>0)vault.Add(new(Vault,"local",box.Text.Trim()));
-            else if(Key()!="")vault.Remove(vault.Retrieve(Vault,"local"));
+            try{
+                var vault=new PasswordVault();
+                if(!string.IsNullOrWhiteSpace(box.Text))vault.Add(new(Vault,"local",box.Text.Trim()));
+                else if(Key()!="")vault.Remove(vault.Retrieve(Vault,"local"));
+            }catch{MessageBox.Show("无法更新 Windows 凭据，请检查凭据管理器。");return;}
             active?.Cancel();
         });
         menu.Items.Add("立即断开",null,(_,_)=>active?.Cancel());
@@ -99,6 +113,3 @@ class Tray : ApplicationContext
     }
     [STAThread] static void Main(){ApplicationConfiguration.Initialize();Application.Run(new Tray());}
 }
-
-
-

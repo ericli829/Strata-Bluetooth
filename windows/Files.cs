@@ -70,6 +70,9 @@ sealed class Files(Dictionary<string,string> roots)
     }
     public object Prepare(string id,string request){
         var e=ids[id];
+        var now=Now();
+        foreach(var pair in tickets)
+            if(pair.Value.Until<=now)tickets.TryRemove(pair.Key,out _);
         if(e.Dir||tickets.Count>=128)throw new UnauthorizedAccessException();
         var ticket=Id();
         tickets[ticket]=new(e,Now()+60000,request);
@@ -78,6 +81,7 @@ sealed class Files(Dictionary<string,string> roots)
     public void Reject(string ticket)=>tickets.TryRemove(ticket,out _);
     public async Task<object> Download(string ticket,string request,Func<long,byte[],Task> chunk,CancellationToken ct){
         if(!tickets.TryRemove(ticket,out var t)||t.Until<=Now()||t.Request!=request)throw new IOException("EXPIRED");
+        ct.ThrowIfCancellationRequested();
         var e=t.File;
         Check(e.Path);
         using var h=CreateFile(e.Path,0x80000000,1,0,3,0x00200000,0);
