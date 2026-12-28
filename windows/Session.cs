@@ -1,7 +1,7 @@
 using System.Text;
 using System.Collections.Concurrent;
 
-class Session(Wire wire,Strata api,Files files)
+class Session(Wire wire,Strata api,Files files,Action<string>? stage=null)
 {
     readonly ConcurrentDictionary<string,CancellationTokenSource> jobs=new();
     readonly HashSet<string> seen=[];
@@ -20,7 +20,8 @@ class Session(Wire wire,Strata api,Files files)
                 idle.CancelAfter(50000);
                 var f=await wire.Read(idle.Token);
                 string r=f.request;
-                if(seen.Count==0&&f.op!="hello"||seen.Count>100000)throw new InvalidDataException();
+                if((seen.Count==0)!=(f.op=="hello")||seen.Count>100000)throw new InvalidDataException();
+                if(seen.Count==1)stage?.Invoke("ready");
                 if(f.op=="ack"){
                     if(pending.TryGetValue(r,out var a)&&a.offset==f.args.GetProperty("offset").GetInt64())a.ack.TrySetResult();
                     continue;
@@ -44,7 +45,9 @@ class Session(Wire wire,Strata api,Files files)
                     parts.SetLength(0);assembling=null;
                 }else if(!seen.Add(r)||f.seq!=0)throw new InvalidDataException();
                 if(f.op is "ping" or "hello" or "echo"){
-                    await wire.Send(f.op=="ping"?"pong":f.op,r,0,new{maxBlock=32768},f.body,token);continue;
+                    await wire.Send(f.op=="ping"?"pong":f.op,r,0,new{maxBlock=32768},f.body,token);
+                    if(f.op=="hello")stage?.Invoke("hello_sent");
+                    continue;
                 }
                 var source=CancellationTokenSource.CreateLinkedTokenSource(token);
                 // Transfers have a per-block ACK timeout and a link heartbeat.

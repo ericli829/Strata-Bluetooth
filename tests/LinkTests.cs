@@ -43,7 +43,8 @@ static class LinkTests
         var mock=new Upstream();
         using var api=new Strata(18500,"",_=>{},mock);
         var files=new Files(new(){["test"]=root});
-        var session=new Session(new Wire(server,server),api,files).Run(ct);
+        var stages=new System.Collections.Concurrent.ConcurrentQueue<string>();
+        var session=new Session(new Wire(server,server),api,files,stages.Enqueue).Run(ct);
         Task Send(string op,string r,object? args=null,byte[]? body=null,int seq=0)
             =>wire.Send(op,r,seq,args??new{},body??[],ct);
         async Task<Frame> Read(string op,string r,int seq=0){
@@ -58,6 +59,7 @@ static class LinkTests
             await Send("models.list",code);
             Assert((await Read("error",code)).args.GetProperty("code").GetString()==code);
         }
+        Assert(stages.SequenceEqual(new[]{"hello_sent","ready"}));
         mock.Mode=0;
         await Send("models.list","m");await Read("done","m");
         var data=RandomNumberGenerator.GetBytes(65539);

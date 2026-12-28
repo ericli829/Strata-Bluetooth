@@ -78,6 +78,15 @@ class Tray : ApplicationContext
         menu.Items.Add("退出",null,(_,_)=>{active?.Cancel();provider?.StopAdvertising();listener.Dispose();icon.Dispose();ExitThread();});
         ui.BeginInvoke(Start);
     }
+    static void TraceStage(string code){
+        try{
+            var folder=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"StrataBluetooth");
+            Directory.CreateDirectory(folder);
+            var path=Path.Combine(folder,"connection.log");
+            if(File.Exists(path)&&new FileInfo(path).Length>524288)File.Move(path,path+".old",true);
+            File.AppendAllText(path,$"{DateTimeOffset.Now:O} {Environment.ProcessId} {code}\n");
+        }catch(IOException){}catch(UnauthorizedAccessException){}
+    }
     async void Start(){
         try{
             provider=await RfcommServiceProvider.CreateAsync(RfcommServiceId.FromUuid(Guid.Parse("bcca0ff8-a0ef-48fd-b4fb-e74cbe712071")));
@@ -88,28 +97,44 @@ class Tray : ApplicationContext
             provider.SdpRawAttributes[0x100]=w.DetachBuffer();
             provider.StartAdvertising(listener,false);
             state.Text="等待已配对手机";
-        }catch(Exception ex){state.Text=$"蓝牙注册失败 {ex.HResult:X}";icon.ShowBalloonTip(5000,"Strata",state.Text,ToolTipIcon.Error);}
+            TraceStage("listening");
+        }catch(Exception ex){TraceStage($"listen_failed {ex.HResult:X}");state.Text=$"蓝牙注册失败 {ex.HResult:X}";icon.ShowBalloonTip(5000,"Strata",state.Text,ToolTipIcon.Error);}
     }
     async void Accept(StreamSocket socket){
         using var conn=socket;
-        if(active!=null)return;
+        if(active!=null){TraceStage("busy");return;}
+        TraceStage("incoming");
         using var stop=active=new();
         using var reg=stop.Token.Register(socket.Dispose);
         try{
-            if(socket.Information.ProtectionLevel!=SocketProtectionLevel.BluetoothEncryptionWithAuthentication)return;
+            if(socket.Information.ProtectionLevel!=SocketProtectionLevel.BluetoothEncryptionWithAuthentication){
+                TraceStage("protection_rejected "+socket.Information.ProtectionLevel);return;
+            }
+            TraceStage("secure");
             using var device=await BluetoothDevice.FromHostNameAsync(socket.Information.RemoteHostName);
-            if(device==null||!device.DeviceInformation.Pairing.IsPaired)return;
+            if(device==null||!device.DeviceInformation.Pairing.IsPaired){TraceStage("not_paired");return;}
+            TraceStage("paired");
             peer=device.BluetoothAddress.ToString("X12");
             if(settings.GetValue("Device")==null && MessageBox.Show($"允许 {device.Name} [{peer}] 访问聊天及授权目录？","首次绑定",MessageBoxButtons.YesNo,MessageBoxIcon.Question,MessageBoxDefaultButton.Button2)==DialogResult.Yes && !stop.IsCancellationRequested)
                 settings.SetValue("Device",peer);
-            if(peer!=settings.GetValue("Device") as string)return;
-            state.Text="已连接 "+peer;
+            if(peer!=settings.GetValue("Device") as string){TraceStage("binding_rejected");return;}
+            TraceStage("bound");
+            state.Text="已绑定，等待手机握手";
             var wire=new Wire(socket.InputStream.AsStreamForRead(),socket.OutputStream.AsStreamForWrite());
             using var api=new Strata(Port,Key(),name=>ui.BeginInvoke(()=>model.Text=name));
-            var session=new Session(wire,api,new Files(new(shares)));
+            var session=new Session(wire,api,new Files(new(shares)),stage=>{
+                TraceStage(stage);
+                ui.BeginInvoke(()=>{
+                    if(active==stop)state.Text=stage=="ready"?"已连接 "+peer:"握手已回复，等待手机确认";
+                });
+            });
             await Task.Run(()=>session.Run(stop.Token));
-        }catch(Exception){/* Never log device or payload. */}
+         }catch(Exception e){TraceStage(stop.IsCancellationRequested?"local_close":$"closed {e.GetType().Name} {e.HResult:X}");}
         finally{stop.Cancel();active=null;peer=null;state.Text="等待已配对手机";model.Text="模型未查询";}
     }
-    [STAThread] static void Main(){ApplicationConfiguration.Initialize();Application.Run(new Tray());}
+    [STAThread] static void Main(){
+        using var singleton=new Mutex(true,@"Local\StrataBluetooth-bcca0ff8",out var first);
+        if(!first){MessageBox.Show("桥接程序已在运行，请查看系统托盘。","Strata 蓝牙");return;}
+        ApplicationConfiguration.Initialize();Application.Run(new Tray());
+    }
 }
