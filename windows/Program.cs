@@ -20,7 +20,7 @@ class Tray : ApplicationContext
     const string Vault="StrataBluetooth";
     int Port => (int)(settings.GetValue("Port")??18500);
     string Key(){
-        try{return new PasswordVault().Retrieve(Vault,"local").Password;}
+        try{var c=new PasswordVault().Retrieve(Vault,"local");c.RetrievePassword();return c.Password;}
         catch{return "";}
     }
     public Tray(){
@@ -76,10 +76,12 @@ class Tray : ApplicationContext
             if(peer!=settings.GetValue("Device") as string)return;
             state.Text="已连接 "+peer;
             var wire=new Wire(socket.InputStream.AsStreamForRead(),socket.OutputStream.AsStreamForWrite());
-            var session=new Session(wire);
+            using var api=new Strata(Port,Key(),name=>ui.BeginInvoke(()=>model.Text=name));
+            var session=new Session(wire,api);
             await Task.Run(()=>session.Run(stop.Token));
         }catch(Exception){/* Never log device or payload. */}
         finally{stop.Cancel();active=null;peer=null;state.Text="等待已配对手机";model.Text="模型未查询";}
     }
     [STAThread] static void Main(){ApplicationConfiguration.Initialize();Application.Run(new Tray());}
 }
+
