@@ -17,6 +17,7 @@ class Tray : ApplicationContext
     RfcommServiceProvider? provider;
     CancellationTokenSource? active;
     string? peer;
+    readonly Dictionary<string,string> shares;
     const string Vault="StrataBluetooth";
     int Port => (int)(settings.GetValue("Port")??18500);
     string Key(){
@@ -26,6 +27,20 @@ class Tray : ApplicationContext
     public Tray(){
         ui.CreateControl();
         var menu=icon.ContextMenuStrip=new ContextMenuStrip();
+        var roots=new Dictionary<string,string>();
+        var folders=new ToolStripMenuItem("共享目录（本次运行）");
+        folders.DropDownItems.Add("添加目录",null,(_,_)=>{
+            using var dlg=new FolderBrowserDialog();
+            if(dlg.ShowDialog()!=DialogResult.OK||roots.Count>=20)return;
+            var alias=Interaction.InputBox("手机上显示的名称","共享目录",Path.GetFileName(dlg.SelectedPath)).Trim();
+            if(alias.Length is 0 or >40||!roots.TryAdd(alias,dlg.SelectedPath))return;
+            active?.Cancel();
+            var item=new ToolStripMenuItem("撤销 "+alias);
+            item.Click+=(_,_)=>{roots.Remove(alias);active?.Cancel();folders.DropDownItems.Remove(item);};
+            folders.DropDownItems.Add(item);
+        });
+        this.shares=roots;
+        menu.Items.Add(folders);
         menu.Items.Add(state);
         menu.Items.Add(model);
         menu.Items.Add("设置回环端口",null,(_,_)=>{
@@ -77,11 +92,12 @@ class Tray : ApplicationContext
             state.Text="已连接 "+peer;
             var wire=new Wire(socket.InputStream.AsStreamForRead(),socket.OutputStream.AsStreamForWrite());
             using var api=new Strata(Port,Key(),name=>ui.BeginInvoke(()=>model.Text=name));
-            var session=new Session(wire,api);
+            var session=new Session(wire,api,new Files(new(shares)));
             await Task.Run(()=>session.Run(stop.Token));
         }catch(Exception){/* Never log device or payload. */}
         finally{stop.Cancel();active=null;peer=null;state.Text="等待已配对手机";model.Text="模型未查询";}
     }
     [STAThread] static void Main(){ApplicationConfiguration.Initialize();Application.Run(new Tray());}
 }
+
 

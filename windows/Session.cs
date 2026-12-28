@@ -1,14 +1,15 @@
 using System.Text;
 using System.Collections.Concurrent;
 
-class Session(Wire wire,Strata api)
+class Session(Wire wire,Strata api,Files files)
 {
     readonly ConcurrentDictionary<string,CancellationTokenSource> jobs=new();
     readonly HashSet<string> seen=[];
     readonly MemoryStream parts=new();
     string? assembling;
     int part;
-    int chatting;
+    int chatting,downloading;
+    readonly ConcurrentDictionary<string,(long offset,TaskCompletionSource ack)> pending=new();
     public async Task Run(CancellationToken ct){
         using var link=CancellationTokenSource.CreateLinkedTokenSource(ct);
         var token=link.Token;
@@ -19,6 +20,10 @@ class Session(Wire wire,Strata api)
                 var f=await wire.Read(idle.Token);
                 string r=f.request;
                 if(seen.Count==0&&f.op!="hello"||seen.Count>100000)throw new InvalidDataException();
+                if(f.op=="ack"){
+                    if(pending.TryGetValue(r,out var a)&&a.offset==f.args.GetProperty("offset").GetInt64())a.ack.TrySetResult();
+                    continue;
+                }
                 if(f.op=="cancel"){
                     if(jobs.TryGetValue(r,out var job))job.Cancel();
                     if(assembling==r){assembling=null;parts.SetLength(0);await wire.Send("error",r,0,new{code="CANCELLED"},[],token);}
@@ -54,7 +59,25 @@ class Session(Wire wire,Strata api)
         Task Send(string op,object args,byte[]? data=null)=>wire.Send(op,f.request,seq++,args,data??[],link);
         object result=new{};
         try{
+            var a=f.args;
+            string Arg(string k)=>a.GetProperty(k).GetString()!;
             switch(f.op){
+                case "files.roots":result=files.Roots();break;
+                case "files.list":result=files.List(Arg("dir"),Arg("q"),a.GetProperty("offset").GetInt32(),Arg("sort"),ct);break;
+                case "file.prepare":result=files.Prepare(Arg("id"),f.request);break;
+                case "file.reject":files.Reject(Arg("ticket"));break;
+                case "file.confirm":
+                    if(Interlocked.Exchange(ref downloading,1)!=0)throw new UnauthorizedAccessException();
+                    try{
+                        result=await files.Download(Arg("ticket"),Arg("request"),async(offset,data)=>{
+                            var ack=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                            pending[f.request]=(offset+data.Length,ack);
+                            ct.ThrowIfCancellationRequested();
+                            await Send("file.chunk",new{offset},data);
+                            await ack.Task.WaitAsync(TimeSpan.FromSeconds(30),ct);
+                        },ct);
+                    }finally{pending.TryRemove(f.request,out _);Volatile.Write(ref downloading,0);}
+                    break;
                 case "models.list":result=new{models=await api.Models(ct)};break;
                 case "chat.start":
                     if(Interlocked.Exchange(ref chatting,1)!=0)throw new InvalidDataException();
@@ -66,6 +89,7 @@ class Session(Wire wire,Strata api)
             ct.ThrowIfCancellationRequested();
         }catch(Exception e){
             var code=ct.IsCancellationRequested?"CANCELLED":e switch{
+                IOException{Message:"EXPIRED" or "STALE_FILE"}=>e.Message,
                 InvalidOperationException{Message:"AUTH_FAILED"}=>"AUTH_FAILED",
                 HttpRequestException or InvalidOperationException=>"UPSTREAM_UNAVAILABLE",
                 _=>"ACCESS_DENIED"};
@@ -74,3 +98,4 @@ class Session(Wire wire,Strata api)
         await Send("done",result);
     }
 }
+

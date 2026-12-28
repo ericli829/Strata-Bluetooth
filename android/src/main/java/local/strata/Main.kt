@@ -32,6 +32,7 @@ class Main:ComponentActivity(){
         val perm=rememberLauncherForActivityResult(RequestMultiplePermissions()){
             if(it["android.permission.BLUETOOTH_CONNECT"]==true)paired() else info="需允许附近设备权限"
         }
+        if(Downloads.show)Downloads.Panel()
         var input by remember{mutableStateOf("")}
         Column(Modifier.safeDrawingPadding().imePadding().padding(12.dp)){
             Text(status,style=MaterialTheme.typography.titleLarge)
@@ -58,6 +59,7 @@ class Main:ComponentActivity(){
                 }
             }
             Row{
+                TextButton(onClick={Downloads.show=true;if(Downloads.active=="")Downloads.list()}){Text("电脑文件")}
                 TextButton(enabled=chat=="",onClick={messages=emptyList();save()}){Text("清空")}
                 TextButton(enabled=chat==""&&messages.size>=2,onClick={ask(messages[messages.size-2].second,true)}){Text("重试")}
             }
@@ -69,3 +71,4 @@ class Main:ComponentActivity(){
         }
     }
 }
+

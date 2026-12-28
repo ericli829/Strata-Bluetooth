@@ -26,7 +26,7 @@ object Client {
         wire=w;close=stop;status="蓝牙已连接";info="查询模型中";send("models.list")
     }
     fun lost(){
-        wire=null;models=emptyList();model="";status="蓝牙断开"
+        Downloads.clear();wire=null;models=emptyList();model="";status="蓝牙断开"
         if(chat!="")info="连接中断，已保留部分回复"
         chat="";save()
     }
@@ -70,9 +70,11 @@ object Client {
             models=List(a.length()){a.getString(it)}
             model=models.firstOrNull().orEmpty();info=""
         }
+        Downloads.receive(f)
         if(f.request==chat){
             if(f.op=="chat.delta")messages=messages.dropLast(1)+("assistant" to messages.last().second.plus(f.data.decodeToString()))
             if(f.op=="done"||f.op=="error"){chat="";save();if(f.op=="done")info=""}
         }
     }
 }
+
