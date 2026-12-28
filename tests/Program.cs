@@ -7,10 +7,26 @@ if(args.Contains("--probe")){
     var id=Windows.Devices.Bluetooth.Rfcomm.RfcommServiceId.FromUuid(Guid.Parse("bcca0ff8-a0ef-48fd-b4fb-e74cbe712071"));
     var p=await Windows.Devices.Bluetooth.Rfcomm.RfcommServiceProvider.CreateAsync(id).AsTask().WaitAsync(TimeSpan.FromSeconds(5));
     using var listener=new Windows.Networking.Sockets.StreamSocketListener();
-    listener.ConnectionReceived+=(_,e)=>e.Socket.Dispose();
+    var incoming=new TaskCompletionSource<Windows.Networking.Sockets.StreamSocket>(TaskCreationOptions.RunContinuationsAsynchronously);
+    listener.ConnectionReceived+=(_,e)=>{var s=e.Socket;if(!incoming.TrySetResult(s))s.Dispose();};
     await listener.BindServiceNameAsync(id.AsString(),Windows.Networking.Sockets.SocketProtectionLevel.BluetoothEncryptionWithAuthentication).AsTask().WaitAsync(TimeSpan.FromSeconds(5));
     p.StartAdvertising(listener,false);
-    p.StopAdvertising();
+    try{
+        if(args.Contains("--incoming")){
+            Console.WriteLine("Waiting up to 12 seconds for one Bluetooth connection");
+            using var s=await incoming.Task.WaitAsync(TimeSpan.FromSeconds(12));
+            Console.WriteLine($"Protection={s.Information.ProtectionLevel} HostType={s.Information.RemoteHostName.Type}");
+            using var d=await Windows.Devices.Bluetooth.BluetoothDevice.FromHostNameAsync(s.Information.RemoteHostName).AsTask().WaitAsync(TimeSpan.FromSeconds(4));
+            Console.WriteLine($"Device found={d!=null} paired={d?.DeviceInformation.Pairing.IsPaired}");
+            if(d?.DeviceInformation.Pairing.IsPaired==true){
+                using var timeout=new CancellationTokenSource(TimeSpan.FromSeconds(5));
+                var probeWire=new Wire(s.InputStream.AsStreamForRead(),s.OutputStream.AsStreamForWrite());
+                var frame=await probeWire.Read(timeout.Token);
+                Console.WriteLine($"Valid hello={frame.op=="hello"&&frame.seq==0&&frame.body.Length==0}");
+                if(args.Contains("--hold"))await Task.Delay(3500);
+            }
+        }
+    }finally{p.StopAdvertising();}
     Console.WriteLine("PASS RFCOMM registration and authenticated bind");
     return;
 }

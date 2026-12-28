@@ -107,12 +107,15 @@ class Tray : ApplicationContext
         using var stop=active=new();
         using var reg=stop.Token.Register(socket.Dispose);
         try{
-            if(socket.Information.ProtectionLevel!=SocketProtectionLevel.BluetoothEncryptionWithAuthentication){
-                TraceStage("protection_rejected "+socket.Information.ProtectionLevel);return;
+            // This socket can only originate from our authenticated RFCOMM listener.
+            // WinRT reports PlainSocket even on an authenticated, encrypted BR/EDR link.
+            // Enforce encryption at bind time, then verify transport, pairing and identity.
+            if(socket.Information.RemoteHostName.Type!=Windows.Networking.HostNameType.Bluetooth){
+                TraceStage("wrong_transport");return;
             }
-            TraceStage("secure");
+            TraceStage("rfcomm "+socket.Information.ProtectionLevel);
             using var device=await BluetoothDevice.FromHostNameAsync(socket.Information.RemoteHostName);
-            if(device==null||!device.DeviceInformation.Pairing.IsPaired){TraceStage("not_paired");return;}
+            if(device==null||device.BluetoothAddress==0||!device.DeviceInformation.Pairing.IsPaired){TraceStage("not_paired");return;}
             TraceStage("paired");
             peer=device.BluetoothAddress.ToString("X12");
             if(settings.GetValue("Device")==null && MessageBox.Show($"允许 {device.Name} [{peer}] 访问聊天及授权目录？","首次绑定",MessageBoxButtons.YesNo,MessageBoxIcon.Question,MessageBoxDefaultButton.Button2)==DialogResult.Yes && !stop.IsCancellationRequested)
@@ -129,7 +132,7 @@ class Tray : ApplicationContext
                 });
             });
             await Task.Run(()=>session.Run(stop.Token));
-         }catch(Exception e){TraceStage(stop.IsCancellationRequested?"local_close":$"closed {e.GetType().Name} {e.HResult:X}");}
+        }catch(Exception e){TraceStage(stop.IsCancellationRequested?"local_close":$"closed {e.GetType().Name} {e.HResult:X}");}
         finally{stop.Cancel();active=null;peer=null;state.Text="等待已配对手机";model.Text="模型未查询";}
     }
     [STAThread] static void Main(){
