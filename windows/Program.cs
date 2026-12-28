@@ -1,0 +1,85 @@
+using Windows.Devices.Bluetooth;
+using Windows.Devices.Bluetooth.Rfcomm;
+using Windows.Networking.Sockets;
+using Windows.Storage.Streams;
+using Microsoft.Win32;
+using Microsoft.VisualBasic;
+using Windows.Security.Credentials;
+
+class Tray : ApplicationContext
+{
+    readonly RegistryKey settings=Registry.CurrentUser.CreateSubKey(@"Software\StrataBluetooth");
+    readonly NotifyIcon icon=new(){Icon=SystemIcons.Application,Visible=true,Text="Strata 蓝牙"};
+    readonly Control ui=new();
+    readonly ToolStripMenuItem state=new("正在注册服务");
+    readonly ToolStripMenuItem model=new("模型未查询");
+    readonly StreamSocketListener listener=new();
+    RfcommServiceProvider? provider;
+    CancellationTokenSource? active;
+    string? peer;
+    const string Vault="StrataBluetooth";
+    int Port => (int)(settings.GetValue("Port")??18500);
+    string Key(){
+        try{return new PasswordVault().Retrieve(Vault,"local").Password;}
+        catch{return "";}
+    }
+    public Tray(){
+        ui.CreateControl();
+        var menu=icon.ContextMenuStrip=new ContextMenuStrip();
+        menu.Items.Add(state);
+        menu.Items.Add(model);
+        menu.Items.Add("设置回环端口",null,(_,_)=>{
+            if(ushort.TryParse(Interaction.InputBox("127.0.0.1 端口","Strata",Port.ToString()),out var p)&&p>0){
+                settings.SetValue("Port",(int)p);active?.Cancel();
+            }
+        });
+        menu.Items.Add("设置 API 密钥",null,(_,_)=>{
+            using var dialog=new Form{Text="Strata 密钥（留空清除）",Width=400,Height=130};
+            var box=new TextBox{Dock=DockStyle.Top,UseSystemPasswordChar=true};
+            var ok=new Button{Text="保存",Dock=DockStyle.Bottom,DialogResult=DialogResult.OK};
+            dialog.Controls.AddRange([box,ok]);
+            if(dialog.ShowDialog()!=DialogResult.OK)return;
+            var vault=new PasswordVault();
+            if(box.Text.Length>0)vault.Add(new(Vault,"local",box.Text.Trim()));
+            else if(Key()!="")vault.Remove(vault.Retrieve(Vault,"local"));
+            active?.Cancel();
+        });
+        menu.Items.Add("立即断开",null,(_,_)=>active?.Cancel());
+        menu.Items.Add("解除绑定",null,(_,_)=>{settings.DeleteValue("Device",false);active?.Cancel();});
+        menu.Items.Add("退出",null,(_,_)=>{active?.Cancel();provider?.StopAdvertising();listener.Dispose();icon.Dispose();ExitThread();});
+        ui.BeginInvoke(Start);
+    }
+    async void Start(){
+        try{
+            provider=await RfcommServiceProvider.CreateAsync(RfcommServiceId.FromUuid(Guid.Parse("bcca0ff8-a0ef-48fd-b4fb-e74cbe712071")));
+            listener.ConnectionReceived+=(_,e)=>ui.BeginInvoke(()=>Accept(e.Socket));
+            await listener.BindServiceNameAsync(provider.ServiceId.AsString(),SocketProtectionLevel.BluetoothEncryptionWithAuthentication);
+            using var w=new DataWriter();
+            w.WriteByte(0x25);w.WriteByte(6);w.WriteString("Strata");
+            provider.SdpRawAttributes[0x100]=w.DetachBuffer();
+            provider.StartAdvertising(listener,false);
+            state.Text="等待已配对手机";
+        }catch(Exception ex){state.Text=$"蓝牙注册失败 {ex.HResult:X}";icon.ShowBalloonTip(5000,"Strata",state.Text,ToolTipIcon.Error);}
+    }
+    async void Accept(StreamSocket socket){
+        using var conn=socket;
+        if(active!=null)return;
+        using var stop=active=new();
+        using var reg=stop.Token.Register(socket.Dispose);
+        try{
+            if(socket.Information.ProtectionLevel!=SocketProtectionLevel.BluetoothEncryptionWithAuthentication)return;
+            using var device=await BluetoothDevice.FromHostNameAsync(socket.Information.RemoteHostName);
+            if(device==null||!device.DeviceInformation.Pairing.IsPaired)return;
+            peer=device.BluetoothAddress.ToString("X12");
+            if(settings.GetValue("Device")==null && MessageBox.Show($"允许 {device.Name} [{peer}] 访问聊天及授权目录？","首次绑定",MessageBoxButtons.YesNo,MessageBoxIcon.Question,MessageBoxDefaultButton.Button2)==DialogResult.Yes && !stop.IsCancellationRequested)
+                settings.SetValue("Device",peer);
+            if(peer!=settings.GetValue("Device") as string)return;
+            state.Text="已连接 "+peer;
+            var wire=new Wire(socket.InputStream.AsStreamForRead(),socket.OutputStream.AsStreamForWrite());
+            var session=new Session(wire);
+            await Task.Run(()=>session.Run(stop.Token));
+        }catch(Exception){/* Never log device or payload. */}
+        finally{stop.Cancel();active=null;peer=null;state.Text="等待已配对手机";model.Text="模型未查询";}
+    }
+    [STAThread] static void Main(){ApplicationConfiguration.Initialize();Application.Run(new Tray());}
+}

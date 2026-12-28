@@ -1,0 +1,10 @@
+.feed/
+.tools/
+.gradle/
+build/
+bin/
+obj/
+local.properties
+*.log
+*.pid
+.idea/
