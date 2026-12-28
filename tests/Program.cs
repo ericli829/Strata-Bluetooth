@@ -57,6 +57,19 @@ if(args.Contains("--probe")){
             if(d?.DeviceInformation.Pairing.IsPaired==true){
                 using var timeout=new CancellationTokenSource(TimeSpan.FromSeconds(5));
                 var probeWire=new Wire(s.InputStream.AsStreamForRead(),s.OutputStream.AsStreamForWrite());
+                if(args.Contains("--phone-tools")){
+                    using var settings=Microsoft.Win32.Registry.CurrentUser.OpenSubKey(@"Software\StrataBluetooth");
+                    if(s.Information.RemoteHostName.Type!=Windows.Networking.HostNameType.Bluetooth ||
+                       d.BluetoothAddress==0 || d.BluetoothAddress.ToString("X12")!=settings?.GetValue("Device") as string)
+                        throw new UnauthorizedAccessException();
+                    var cred=new Windows.Security.Credentials.PasswordVault().Retrieve("StrataBluetooth","local");
+                    cred.RetrievePassword();
+                    using var endpoint=new Strata(HostPort.Resolve((string)settings.GetValue("HostExecutable")!),cred.Password,_=>Console.WriteLine("models_ok"));
+                    timeout.CancelAfter(TimeSpan.FromSeconds(17));
+                    var session=new Session(probeWire,endpoint,new Files(new()),Console.WriteLine);
+                    try{await session.Run(timeout.Token);}catch(OperationCanceledException)when(timeout.IsCancellationRequested){}
+                    return;
+                }
                 var frame=await probeWire.Read(timeout.Token);
                 Console.WriteLine($"Valid hello={frame.op=="hello"&&frame.seq==0&&frame.body.Length==0}");
                 if(args.Contains("--hold"))await Task.Delay(3500);

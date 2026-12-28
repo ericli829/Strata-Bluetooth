@@ -2,6 +2,8 @@
 
 ## 蓝牙版 3.4.1-bt2 · 需要同时更新 Bridge 和 APK
 
+电脑端附带可选的只读 MCP 服务 `windows/pc_tools_mcp.py`。在 Strata 当前模型的 MCP 设置中添加名为 `desktop` 的标准输入输出服务，命令填 Python 3 路径，参数依次填 `-I`、`-u` 和脚本绝对路径。重载模型并允许该模型通过 API 使用 MCP。手机连接后打开「电脑 MCP」，发送「调用 desktop__pc_clock 获取电脑时间和随机校验码」。另一个工具 `desktop__calculate` 支持两个十进制数的加减乘除。Bridge 的 connection.log 中 `mcp_event` 只表示收到事件，具体成功与否需核对工具结果。
+
 - 手机助手的本地工具设置控制可用工具。默认时间，支持按需启用图表、JavaScript 计算、询问用户、朗读等。剪贴板、日历和屏幕使用时间另需逐次批准。模型不能通过工具名调用电脑文件协议。
 - 聊天输入区「电脑 MCP」只对本次连接生效，初始关闭。打开时先确认，之后聊天请求携带 strata_mcp=true。电脑端 Strata 还需为当前模型授权 MCP 并加载相应服务器。MCP 按 Strata 自身授权执行，可操作电脑，独立于 Bridge 文件下载授权。仅在信任当前工具和输入内容时开启。手机不会自动执行电脑工具返回的命令。
 - 使用聊天输入区推理按钮选择 off、low、medium、high。Qwen4 原生依次收到 off、low、high、xhigh。思考区只显示模型接口提供的推理文本。旧版本保存的 auto 按 off 处理。

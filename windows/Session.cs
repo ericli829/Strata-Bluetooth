@@ -92,7 +92,11 @@ class Session(Wire wire,Strata api,Files files,Action<string>? stage=null)
                 case "models.list":result=new{models=await api.Models(ct)};break;
                 case "chat.start":
                     if(Interlocked.Exchange(ref chatting,1)!=0)throw new InvalidDataException();
-                    try{await api.Chat(f.body,s=>Send("chat.delta",new{},Encoding.UTF8.GetBytes(s)),ct,call=>Send("chat.tool",new{},call),()=>Send("chat.mcp",new{}),thought=>Send("chat.reasoning",new{},Encoding.UTF8.GetBytes(thought)));}
+                    try{
+                        stage?.Invoke("chat_start");
+                        await api.Chat(f.body,s=>Send("chat.delta",new{},Encoding.UTF8.GetBytes(s)),ct,call=>{stage?.Invoke("phone_tool");return Send("chat.tool",new{},call);},()=>{stage?.Invoke("mcp_event");return Send("chat.mcp",new{});},thought=>Send("chat.reasoning",new{},Encoding.UTF8.GetBytes(thought)));
+                        stage?.Invoke("chat_done");
+                    }
                     finally{Volatile.Write(ref chatting,0);}
                     break;
                 default:throw new InvalidDataException();

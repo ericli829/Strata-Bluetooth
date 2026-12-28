@@ -168,6 +168,7 @@ class Tray : ApplicationContext
             using var api=CreateApi(name=>ui.BeginInvoke(()=>model.Text=name));
             var session=new Session(wire,api,new Files(new(shares)),stage=>{
                 TraceStage(stage);
+                if(stage is not ("hello_sent" or "ready"))return;
                 ui.BeginInvoke(()=>{
                     if(active==stop)state.Text=stage=="ready"?"已连接 "+peer:"握手已回复，等待手机确认";
                 });
