@@ -1,0 +1,35 @@
+# Strata 蓝牙助手 · 开发预览
+
+## 启动
+
+1. 保持 Strata 原样运行。Windows 需要 .NET 9 Desktop Runtime。运行 windows/bin/release-package/Bridge.exe，保留同目录所有依赖。右击系统托盘图标，设置回环端口（本次检测为 18500）及 Strata API 密钥。密钥存放在 Windows PasswordVault，留空保存可清除。配置更改会断开手机。
+2. Android 9 以上安装 android/build/outputs/apk/debug/ 下的调试 APK。先在系统设置配对电脑，打开应用，允许附近设备和通知，点击已配对电脑，按地址选设备。电脑核对地址后确认。仅允许一个绑定地址。使用系统认证加密 RFCOMM，UUID 为 bcca0ff8-a0ef-48fd-b4fb-e74cbe712071。应用宝引擎 5.10.8200.6974 自带 adb，尚未验证蓝牙透传或安装。建议用真机验证。
+3. 默认采用返回的第一个模型。发送、停止、长按选择复制、重试。单个本地会话，清空会删除当前历史及应用私有配图。配图按钮选手机图片并填写说明，可连续加入两张，再要求模型按说明在回答中插图。模型仅收到编号及说明。双指缩放，点击退出。外链只显示替代文字。
+4. 托盘添加本地固定盘目录及别名，仅本次运行生效。手机点电脑文件，进入目录，输入名称片段后点击名称、日期、大小或类型刷新排序。选择文件后点下载，选新文件位置，核对后 60 秒内确认。建议只用本地存储，避免云提供商同步。取消时尝试删除选择器创建的残留文件，失败需手动检查。下载不会加入聊天。托盘撤销目录即断开。手机断开按钮或通知可结束重连。电脑立即断开后手机可能再次连接，永久解除需解除绑定并拒绝新的请求。
+5. 卸载时清除密钥、解除绑定、退出托盘，删除运行包和 HKCU/Software/StrataBluetooth 下的配置，手机卸载应用。自行保存的下载文件不会随卸载删除。
+
+## 构建与复查
+
+- .NET SDK 9.0.311。项目根目录执行 `dotnet publish windows -c Release -o windows/bin/release-package`。离线测试 `dotnet run --project tests`，初次还原需 Windows SDK 引用包。硬件注册探测 `dotnet run --project tests -- --probe`，先退出托盘避免占用。模拟 Strata 由 tests/Program.cs 的 HttpMessageHandler 实现，无网络监听。
+- PowerShell 7 执行 `./build-android.ps1`。初装须阅读 https://developer.android.com/studio/terms 并同意后加 -AcceptAndroidSdkLicense。JDK 17.0.19、Gradle 8.9、AGP 8.7.3、Kotlin 2.0.21、SDK 35，工具和缓存位于 .tools。失败查看 .tools/android.err.log 和 .tools/android.log。只在脚本进程内沿用现有代理下载工具。构建与单测均成功会输出 BUILD AND TEST COMPLETE。APK 未签正式发布证书。
+- 现场 Strata control 0.1.96，engine 0.1.94，ready 模型 qwen4-35b-a3b-gsq-rco-iq3_xxs-abliterated。未认证 GET /v1/models 返回 401，安装源码 serve/server.py 支持 Bearer 及 /v1/chat/completions。没有读取密钥或更改推理配置。仅请求固定 127.0.0.1，禁用重定向和代理。Android 无 INTERNET 权限。
+- 候选 [RikkaHub](https://github.com/rikkahub/rikkahub/tree/a8857476b431214f26e055ecfde9572fcd5d787a) 和 [Revised](https://github.com/YaeNovin/Rikkahub-Revised/tree/672c82d3dd66eb1520781e920183b18ca860e974) 均标注 AGPL-3.0。链接记录检查时网页提交。未验证上游构建、依赖与图片实现，未复用源码。选择独立 Compose 前端以隔离文件确认和网络权限。Everything 安装目录存在，目录列表直接使用系统枚举。
+- 示例见 protocol/examples.json。头 16 KiB，块 32 KiB，历史 4 MiB。请求号会话内唯一，chat.part 顺序从零开始，chat.commit 带总 length。操作结果放 done.args，错误放 error.args.code，chat.delta 为 UTF-8 载荷。files.roots 和 files.list 返回 items，后者每页 7 项，next 为下次 offset 或 -1。file.confirm 关联原 prepare 请求及 ticket。每块等待一次 ack，ack 与 cancel 是引用原请求的无回复控制帧，seq 固定 0。服务端每请求独立计序。未实现优先队列、稳定快照游标或完整错误分类。
+
+## 第 06 节验收记录
+
+|编号|本轮证据与缺口|
+|---|---|
+|01|本机 --probe 已通过注册、加密监听、开启和关闭广播。待真机联网与离线聊天、路由对比。|
+|02|代码检查配对状态和地址。待测试陌生手机、解绑和授权边界。未启用代理。|
+|03|离线通过随机拆分、合并帧、中文表情、二进制、超长和残帧、多行 SSE。重复提交待端到端测试。|
+|04|模拟 SSE 取消通过。待填密钥后两轮对话、停止、熄屏五分钟与重连。停止仅保证不再接收，未核实算力释放。|
+|05|临时 1001 项目录分页和中文搜索通过。无权项、同名项及大目录耗时待测。|
+|06|拒绝、过期、重放、越界字符串均已测，拒绝与过期正文读取计数为零。待蓝牙抓帧复核。|
+|07|同名同内容替换及取消后不再读下一块通过。联接和托盘撤销时序待真机验证。|
+|08|空文件、多块文件内容与摘要及中途取消通过。待系统选择器、低空间与掉线测试。|
+|09|有 Android 拆分、双图和代码块单测，结果见构建日志。待真实图文、虚构标识、历史重开。|
+|10|未实测并发下载与停止，待模拟模型离线。|
+|11|未做三轮性能对比和长历史基准，暂无速度结论。|
+
+当前缺口还包括公式排版、独立多会话、模型切换、完整筛选和目录层级导航、断线重连后的状态提示优化、依赖传递版本锁定。仅供个人测试，首次共享请用临时目录。

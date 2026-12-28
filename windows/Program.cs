@@ -67,7 +67,7 @@ class Tray : ApplicationContext
     async void Start(){
         try{
             provider=await RfcommServiceProvider.CreateAsync(RfcommServiceId.FromUuid(Guid.Parse("bcca0ff8-a0ef-48fd-b4fb-e74cbe712071")));
-            listener.ConnectionReceived+=(_,e)=>ui.BeginInvoke(()=>Accept(e.Socket));
+            listener.ConnectionReceived+=(_,e)=>{var s=e.Socket;ui.BeginInvoke(()=>Accept(s));};
             await listener.BindServiceNameAsync(provider.ServiceId.AsString(),SocketProtectionLevel.BluetoothEncryptionWithAuthentication);
             using var w=new DataWriter();
             w.WriteByte(0x25);w.WriteByte(6);w.WriteString("Strata");
@@ -99,5 +99,6 @@ class Tray : ApplicationContext
     }
     [STAThread] static void Main(){ApplicationConfiguration.Initialize();Application.Run(new Tray());}
 }
+
 
 

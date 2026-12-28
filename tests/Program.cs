@@ -1,0 +1,91 @@
+using System.Text.Json;
+using System.Text;
+using System.Security.Cryptography;
+using System.Net;
+
+if(args.Contains("--probe")){
+    var id=Windows.Devices.Bluetooth.Rfcomm.RfcommServiceId.FromUuid(Guid.Parse("bcca0ff8-a0ef-48fd-b4fb-e74cbe712071"));
+    var p=await Windows.Devices.Bluetooth.Rfcomm.RfcommServiceProvider.CreateAsync(id).AsTask().WaitAsync(TimeSpan.FromSeconds(5));
+    using var listener=new Windows.Networking.Sockets.StreamSocketListener();
+    listener.ConnectionReceived+=(_,e)=>e.Socket.Dispose();
+    await listener.BindServiceNameAsync(id.AsString(),Windows.Networking.Sockets.SocketProtectionLevel.BluetoothEncryptionWithAuthentication).AsTask().WaitAsync(TimeSpan.FromSeconds(5));
+    p.StartAdvertising(listener,false);
+    p.StopAdvertising();
+    Console.WriteLine("PASS RFCOMM registration and authenticated bind");
+    return;
+}
+static void Check(bool ok){if(!ok)throw new Exception("assertion failed");}
+static async Task Reject(Func<Task> run){
+    try{await run();}catch(Exception e)when(e is IOException or InvalidDataException or UnauthorizedAccessException or KeyNotFoundException or OperationCanceledException){return;}
+    throw new Exception("unexpected success");
+}
+static JsonElement J(object o)=>JsonSerializer.SerializeToElement(o);
+var ct=CancellationToken.None;
+var data=RandomNumberGenerator.GetBytes(32768);
+using var stream=new Fragments();
+var wire=new Wire(stream,stream);
+for(int i=0;i<8;i++)await wire.Send("echo","中文🙂",i,new{},data,ct);
+stream.Position=0;
+for(int i=0;i<8;i++){
+    var f=await wire.Read(ct);
+    Check(f.request=="中文🙂"&&f.seq==i&&data.SequenceEqual(f.body));
+}
+foreach(byte[] bad in new byte[][]{[255,255,255,255],[0,0,64,1],[0,0,0,4,1]})
+    await Reject(()=>new Wire(new MemoryStream(bad),stream).Read(ct));
+Console.WriteLine("PASS fragmented frames, UTF-8, binary, malformed lengths");
+
+using var api=new Strata(18500,"",_=>{},new Mock());
+Check((await api.Models(ct)).Single()=="test");
+var chat="""{"model":"test","messages":[{"role":"user","content":"你好"}]}"""u8.ToArray();
+var result="";
+await api.Chat(chat,s=>{result+=s;return Task.CompletedTask;},ct);
+Check(result=="你好🙂");
+using var stop=new CancellationTokenSource();
+await Reject(()=>api.Chat(chat,s=>{stop.Cancel();return Task.CompletedTask;},stop.Token));
+Console.WriteLine("PASS mock models, split multiline SSE, cancellation");
+
+string root=Directory.CreateTempSubdirectory().FullName;
+try{
+    var files=new Files(new(){["测试"]=root});
+    var dir=J(files.Roots()).GetProperty("items")[0].GetProperty("id").GetString()!;
+    string file=Path.Combine(root,"夜视.bin");
+    byte[] content=RandomNumberGenerator.GetBytes(70001);
+    File.WriteAllBytes(file,content);
+    for(int i=0;i<1000;i++)File.WriteAllBytes(Path.Combine(root,$"x{i}.txt"),[]);
+    string Find(string q)=>J(files.List(dir,q,0,"name",ct)).GetProperty("items")[0].GetProperty("id").GetString()!;
+    string Ticket(string id)=>J(files.Prepare(id,"r")).GetProperty("ticket").GetString()!;
+    Check(J(files.List(dir,"",994,"name",ct)).GetProperty("next").GetInt32()==-1);
+    var id=Find("夜视");
+    using var output=new MemoryStream();
+    Task<object> Get(string t)=>files.Download(t,"r",(at,b)=>{Check(at==output.Length);output.Write(b);return Task.CompletedTask;},ct);
+    await Reject(()=>Task.FromResult(files.Prepare(@"..\secret","r")));
+    var ticket=Ticket(id);files.Reject(ticket);await Reject(()=>Get(ticket));
+    ticket=Ticket(id);files.Now=()=>long.MaxValue;await Reject(()=>Get(ticket));
+    files.Now=()=>0;
+    ticket=Ticket(id);File.Move(file,file+".old");File.WriteAllBytes(file,content);
+    await Reject(()=>Get(ticket));
+    Check(files.Reads==0&&output.Length==0);
+    Console.WriteLine("PASS 1001 entries, reject, expiry, replacement, zero content reads");
+    await Get(Ticket(Find("x0.")));
+    ticket=Ticket(Find("夜视.bin"));
+    var done=J(await Get(ticket));
+    Check(files.Reads==3&&output.ToArray().SequenceEqual(content)&&done.GetProperty("sha256").GetString()==Convert.ToHexString(SHA256.HashData(content)));
+    await Reject(()=>Get(ticket));
+    using var cancel=new CancellationTokenSource();
+    await Reject(()=>files.Download(Ticket(Find("夜视")),"r",(_,_)=>{cancel.Cancel();return Task.CompletedTask;},cancel.Token));
+    Check(files.Reads==4);
+    Console.WriteLine("PASS empty and multi-block SHA256, replay, mid-transfer abort");
+}finally{Directory.Delete(root,true);}
+
+class Fragments:MemoryStream{
+    public override ValueTask<int> ReadAsync(Memory<byte> b,CancellationToken ct=default)=>base.ReadAsync(b[..Math.Min(b.Length,Random.Shared.Next(1,17))],ct);
+}
+class Mock:HttpMessageHandler{
+    protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage req,CancellationToken ct){
+        var body=req.Method==HttpMethod.Get?"""{"data":[{"id":"test"}]}""":
+            "data: {\"choices\":\r\ndata: [{\"delta\":{\"content\":\"你好\"}}]}\r\n\r\ndata: {\"choices\":[{\"delta\":{\"content\":\"🙂\"}}]}\n\ndata: [DONE]\n\n";
+        var s=new Fragments();s.Write(Encoding.UTF8.GetBytes(body));s.Position=0;
+        return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK){Content=new StreamContent(s)});
+    }
+}
+
