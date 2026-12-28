@@ -55,12 +55,14 @@ class Main:ComponentActivity(){
             LazyColumn(Modifier.weight(1f),state=scroll){
                 itemsIndexed(messages){index,m->
                     Text(if(m.first=="user")"我" else "Strata",color=MaterialTheme.colorScheme.primary)
-                    SelectionContainer{Text(m.second,Modifier.padding(vertical=8.dp))}
+                    if(m.first=="assistant")Pictures.Body(m.second,chat!=""&&index==messages.lastIndex)
+                    else SelectionContainer{Text(m.second,Modifier.padding(vertical=8.dp))}
                 }
             }
             Row{
+                Pictures.Picker()
                 TextButton(onClick={Downloads.show=true;if(Downloads.active=="")Downloads.list()}){Text("电脑文件")}
-                TextButton(enabled=chat=="",onClick={messages=emptyList();save()}){Text("清空")}
+                TextButton(enabled=chat=="",onClick={messages=emptyList();Pictures.clear();save()}){Text("清空")}
                 TextButton(enabled=chat==""&&messages.size>=2,onClick={ask(messages[messages.size-2].second,true)}){Text("重试")}
             }
             Row{
@@ -71,4 +73,5 @@ class Main:ComponentActivity(){
         }
     }
 }
+
 

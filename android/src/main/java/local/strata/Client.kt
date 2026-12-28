@@ -46,7 +46,10 @@ object Client {
         if(model==""||chat!=""||text.isBlank())return
         val before=messages
         messages=(if(retry)messages.dropLast(2) else messages)+("user" to text)
-        val a=history()
+        val a=JSONArray()
+        Pictures.prompt()?.let{a.put(it)}
+        val h=history()
+        for(i in 0 until h.length())a.put(h.get(i))
         val data=JSONObject().put("messages",a).put("model",model).toString().toByteArray()
         if(data.size>4194304){messages=before;info="历史超过 4 MiB";return}
         messages=messages+("assistant" to "")
@@ -77,4 +80,5 @@ object Client {
         }
     }
 }
+
 
