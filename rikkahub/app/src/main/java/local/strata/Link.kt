@@ -52,8 +52,9 @@ class Link:Service(){
                 s.connect()
                 val wire=Wire(s.inputStream,s.outputStream)
                 wire.send("hello")
-                require(wire.read().op=="hello")
-                withContext(Dispatchers.Main){ Client.ready(wire){s.close()} }
+                val hello = wire.read()
+                require(hello.op=="hello")
+                withContext(Dispatchers.Main){ Client.ready(wire,hello.args.optBoolean("phoneTools")){s.close()} }
                 while(isActive){
                     val frame=wire.read()
                     withContext(Dispatchers.Main){

@@ -12,11 +12,13 @@ object Client {
     var status by mutableStateOf("连接电脑")
     var info by mutableStateOf("")
     var model by mutableStateOf("")
+    var mcp by mutableStateOf(false)
+    var toolsSupported by mutableStateOf(false)
     var connected by mutableStateOf(false)
     private var wire: Wire? = null
     private var close: () -> Unit = {}
     private val writer = Executors.newSingleThreadExecutor()
-    private data class Turn(val request: String, val output: Channel<String>)
+    private data class Turn(val request: String, val output: Channel<Frame>)
     private var turn: Turn? = null
 
     private fun submit(block: (Wire) -> Unit) {
@@ -27,9 +29,10 @@ object Client {
     fun send(op: String, r: String = id(), args: JSONObject = JSONObject()) =
         submit { it.send(op, r, args) }
 
-    @Synchronized fun ready(w: Wire, stop: () -> Unit) {
+    @Synchronized fun ready(w: Wire, supportsTools: Boolean = true, stop: () -> Unit) {
         wire = w
         close = stop
+        toolsSupported = supportsTools
         connected = true
         status = "蓝牙已连接"
         info = "查询模型中"
@@ -37,6 +40,8 @@ object Client {
     }
     @Synchronized fun lost() {
         wire = null
+        mcp = false
+        toolsSupported = false
         connected = false
         model = ""
         status = "蓝牙断开"
@@ -94,12 +99,14 @@ object Client {
             return
         }
         when (f.op) {
-            "chat.delta" -> try {
-                t.output.send(f.data.decodeToString())
+            "chat.mcp" -> info = "Strata 正在使用电脑 MCP"
+            "chat.delta", "chat.reasoning", "chat.tool" -> try {
+                t.output.send(f)
             } catch (_: kotlinx.coroutines.CancellationException) {
                 // The consumer has stopped while a delta was in flight.
             }
             "done", "error" -> synchronized(this) {
+                if (info == "Strata 正在使用电脑 MCP") info = "电脑 MCP 已调用"
                 if (turn === t) turn = null
                 t.output.close(error?.let { IllegalStateException(it) })
             }

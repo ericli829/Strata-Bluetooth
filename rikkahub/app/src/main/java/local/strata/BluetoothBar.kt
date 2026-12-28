@@ -57,6 +57,15 @@ fun BluetoothBar(hasImages: Boolean) {
             confirmButton = { TextButton(onClick = { open = false }) { Text("关闭") } },
         )
     }
+    var confirmMcp by remember { mutableStateOf(false) }
+    if (!Client.connected) LaunchedEffect(Unit) { confirmMcp = false }
+    if (confirmMcp && Client.connected) AlertDialog(
+        onDismissRequest = { confirmMcp = false },
+        title = { Text("允许本次连接使用电脑 MCP？") },
+        text = { Text("Strata 可以按电脑端已有配置自动调用工具，包括浏览器或记忆服务。权限独立于电脑文件下载，可能产生外部操作。断开后自动关闭。") },
+        confirmButton = { TextButton(onClick = { Client.mcp = true; confirmMcp = false }) { Text("允许") } },
+        dismissButton = { TextButton(onClick = { confirmMcp = false }) { Text("取消") } },
+    )
     if (Downloads.show) Downloads.Panel()
     Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         FilledTonalButton(onClick = {
@@ -68,6 +77,11 @@ fun BluetoothBar(hasImages: Boolean) {
             } else choose()
         }) { Text(if (Client.connected) "断开蓝牙" else Client.status) }
         if (Client.connected) {
+            if (Client.toolsSupported) {
+                FilterChip(selected = Client.mcp, onClick = {
+                    if (Client.mcp) Client.mcp = false else confirmMcp = true
+                }, label = { Text(if (Client.mcp) "电脑 MCP 已开" else "电脑 MCP") })
+            } else Text("请更新电脑 Bridge 以启用工具")
             TextButton(onClick = { Client.send("models.list") }) {
                 Text(Client.model.ifBlank { "刷新模型" }, Modifier.widthIn(max = 135.dp),
                     maxLines = 1, overflow = TextOverflow.Ellipsis)

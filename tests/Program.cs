@@ -3,6 +3,36 @@ using System.Text;
 using System.Security.Cryptography;
 using System.Net;
 
+if(args is ["--live-tools",var host]){
+    var credential=new Windows.Security.Credentials.PasswordVault().Retrieve("StrataBluetooth","local");
+    credential.RetrievePassword();
+    using var limited=new CancellationTokenSource(TimeSpan.FromSeconds(14));
+    using var live=new Strata(HostPort.Resolve(host),credential.Password,_=>{});
+    var name=(await live.Models(limited.Token)).First();
+    var request=JsonSerializer.SerializeToUtf8Bytes(new{model=name,effort="low",max_tokens=512,temperature=0,
+        messages=new[]{new{role="user",content="Call get_time_info now to obtain the exact current time. Do not answer without calling it."}},
+        tools=new[]{new{type="function",function=new{name="get_time_info",description="Get current time",parameters=new{type="object",properties=new{}}}}}});
+    int count=0,reasoningFragments=0;
+    string callId="";
+    await live.Chat(request,_=>Task.CompletedTask,limited.Token,bytes=>{
+        Check(J(JsonSerializer.Deserialize<JsonElement>(bytes)).GetProperty("name").GetString()=="get_time_info");
+        callId=JsonSerializer.Deserialize<JsonElement>(bytes).GetProperty("id").GetString()!;
+        count++;return Task.CompletedTask;
+    },reasoning:_=>{reasoningFragments++;return Task.CompletedTask;});
+    Console.WriteLine($"Live model valid time calls: {count}; reasoning fragments: {reasoningFragments}");
+    Check(count==1);
+    var follow=JsonSerializer.SerializeToUtf8Bytes(new{model=name,effort="off",max_tokens=128,
+        messages=new object[]{
+            new{role="user",content="What time is it? Repeat the time from the tool in HH:mm format."},
+            new{role="assistant",content="",tool_calls=new[]{new{id=callId,type="function",function=new{name="get_time_info",arguments="{}"}}}},
+            new{role="tool",tool_call_id=callId,content="Synthetic test time 13:47"}}});
+    var answer=new StringBuilder();
+    await live.Chat(follow,part=>{answer.Append(part);return Task.CompletedTask;},limited.Token);
+    Check(answer.ToString().Contains("13:47"));
+    Console.WriteLine("PASS live tool result replay");
+
+    return;
+}
 if(args is ["--host",var executable]){
     Console.WriteLine($"Detected loopback port {HostPort.Resolve(executable)}");
     try{HostPort.Resolve(executable+".missing");throw new Exception("unexpected fallback");}
@@ -43,6 +73,16 @@ static async Task Reject(Func<Task> run){
 }
 static JsonElement J(object o)=>JsonSerializer.SerializeToElement(o);
 var ct=CancellationToken.None;
+var tools=new PhoneTools(J(new{tools=new[]{new{type="function",function=new{name="get_time_info",parameters=new{type="object"}}}}}));
+tools.Append(J(new[]{new{index=0,id="time1",function=new{name="get_time_",arguments="{"}}}));
+tools.Append(J(new[]{new{index=0,function=new{name="info",arguments="}"}}}));
+var completed=JsonSerializer.Deserialize<JsonElement>(tools.Complete().Single());
+Check(completed.GetProperty("name").GetString()=="get_time_info" && completed.GetProperty("input").GetString()=="{}");
+tools.Truncated=true;
+await Reject(()=>Task.FromResult(tools.Complete()));
+await Reject(()=>Task.FromResult(tools.History(J(new[]{new{role="tool",tool_call_id="fake",content="x"}}))));
+await Reject(()=>Task.FromResult(new PhoneTools(J(new{tools=new[]{new{type="function",function=new{name="file.confirm",parameters=new{type="object"}}}}}))));
+Console.WriteLine("PASS split tool arguments, truncation, unmatched results, file operation denial");
 var data=RandomNumberGenerator.GetBytes(32768);
 using var stream=new Fragments();
 var wire=new Wire(stream,stream);

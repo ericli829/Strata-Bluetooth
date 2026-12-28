@@ -6,10 +6,28 @@ import java.io.InputStream
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.collect
 import org.json.JSONObject
+import org.json.JSONArray
+import me.rerere.ai.core.MessageRole
+import me.rerere.ai.ui.UIMessage
+import me.rerere.ai.ui.UIMessagePart
 import org.junit.Assert.*
 import org.junit.Test
 
 class LinkTest {
+    @Test fun toolRoundTripKeepsCallIdAndOrder() {
+        val history = JSONArray()
+        StrataProvider.appendAssistant(history, UIMessage(role = MessageRole.ASSISTANT, parts = listOf(
+            UIMessagePart.Text("before"),
+            UIMessagePart.Tool("time1", "get_time_info", "{}", listOf(UIMessagePart.Text("13:47"))),
+            UIMessagePart.Text("after"),
+        )))
+        assertEquals(3, history.length())
+        assertEquals("time1", history.getJSONObject(0).getJSONArray("tool_calls").getJSONObject(0).getString("id"))
+        assertEquals("time1", history.getJSONObject(1).getString("tool_call_id"))
+        assertEquals("13:47", history.getJSONObject(1).getString("content"))
+        assertEquals("after", history.getJSONObject(2).getString("content"))
+    }
+
     @Test fun deltaArrivesBeforeDoneAndCancellationTargetsRequest() = runBlocking {
         val sent = ByteArrayOutputStream()
         val wire = Wire(InputStream.nullInputStream(),sent)
@@ -18,7 +36,7 @@ class LinkTest {
             Client.receive(Frame("done","models",JSONObject("""{"models":["test"]}"""),byteArrayOf()))
             val first = CompletableDeferred<String>()
             val job = launch(start = CoroutineStart.UNDISPATCHED) {
-                Client.stream(ByteArray(40000)).collect { first.complete(it) }
+                Client.stream(ByteArray(40000)).collect { first.complete(it.data.decodeToString()) }
             }
             val request = withTimeout(3000) {
                 var commit: Frame? = null

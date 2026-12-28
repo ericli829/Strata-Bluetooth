@@ -1,5 +1,12 @@
 # Strata 蓝牙助手 · 开发预览
 
+## 蓝牙版 3.4.1-bt2 · 需要同时更新 Bridge 和 APK
+
+- 手机助手的本地工具设置控制可用工具。默认时间，支持按需启用图表、JavaScript 计算、询问用户、朗读等。剪贴板、日历和屏幕使用时间另需逐次批准。模型不能通过工具名调用电脑文件协议。
+- 聊天输入区「电脑 MCP」只对本次连接生效，初始关闭。打开时先确认，之后聊天请求携带 strata_mcp=true。电脑端 Strata 还需为当前模型授权 MCP 并加载相应服务器。MCP 按 Strata 自身授权执行，可操作电脑，独立于 Bridge 文件下载授权。仅在信任当前工具和输入内容时开启。手机不会自动执行电脑工具返回的命令。
+- 使用聊天输入区推理按钮选择 off、low、medium、high。Qwen4 原生依次收到 off、low、high、xhigh。思考区只显示模型接口提供的推理文本。旧版本保存的 auto 按 off 处理。
+- Windows 使用 windows/bin/diagnostic/Bridge.exe。旧版进程不会自动切换，退出托盘旧实例后再运行新版。不要同时开多个实例。
+
 ## 当前前端 · RikkaHub
 
 主构建入口为 `./build-android.ps1`。源码基于 [RikkaHub 3.4.1](https://github.com/rikkahub/rikkahub/tree/a8857476b431214f26e055ecfde9572fcd5d787a)，遵循 [AGPL-3.0](rikkahub/LICENSE)。保留原生会话、分支、输入框、相册附件、公式和 Markdown 组件。变更位于 rikkahub/app/src/main/java/local/strata、供应商注册、聊天页和构建配置。上游源码包的两处非运行时技能文档软链接未在 Windows 解压。

@@ -116,7 +116,9 @@ class ChatRequestFactory(
             conversationSystemPrompt = conversation.customSystemPrompt,
             workspaceCwd = conversation.workspaceCwd,
             memories = if (assistant.enableMemory) memoryRepository.getFiles(assistant.memoryId) else emptyList(),
-            tools = chatToolFactory.createTools(
+            tools = if (provider.id == local.strata.StrataProvider.providerId) {
+                chatToolFactory.phoneTools(assistant)
+            } else chatToolFactory.createTools(
                 settings = settings,
                 assistant = assistant,
                 model = model,

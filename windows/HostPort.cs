@@ -9,6 +9,35 @@ static class HostPort
     static extern uint GetExtendedTcpTable([Out] byte[]? table,ref int size,bool sort,
         int family,int tableClass,int reserved);
 
+    [StructLayout(LayoutKind.Sequential,CharSet=CharSet.Unicode)]
+    struct ProcessEntry {
+        public uint Size,Usage,Pid;
+        public UIntPtr Heap;
+        public uint Module,Threads,Parent;
+        public int Priority;
+        public uint Flags;
+        [MarshalAs(UnmanagedType.ByValTStr,SizeConst=260)] public string Name;
+    }
+    [DllImport("kernel32.dll")] static extern Microsoft.Win32.SafeHandles.SafeFileHandle CreateToolhelp32Snapshot(uint flags,uint pid);
+    [DllImport("kernel32.dll",CharSet=CharSet.Unicode)] static extern bool Process32FirstW(Microsoft.Win32.SafeHandles.SafeFileHandle h,ref ProcessEntry e);
+    [DllImport("kernel32.dll",CharSet=CharSet.Unicode)] static extern bool Process32NextW(Microsoft.Win32.SafeHandles.SafeFileHandle h,ref ProcessEntry e);
+    static HashSet<int> DesktopChildren(string executable){
+        var desktop=Path.GetFullPath(Path.Combine(Path.GetDirectoryName(executable)!,"..","strata-desktop.exe"));
+        var parents=new HashSet<uint>();
+        foreach(var p in Process.GetProcessesByName("strata-desktop")){
+            using(p){
+                if(string.Equals(p.MainModule?.FileName,desktop,StringComparison.OrdinalIgnoreCase))parents.Add((uint)p.Id);
+            }
+        }
+        using var snapshot=CreateToolhelp32Snapshot(2,0);
+        var e=new ProcessEntry{Size=(uint)Marshal.SizeOf<ProcessEntry>()};
+        var children=new HashSet<int>();
+        if(!snapshot.IsInvalid&&Process32FirstW(snapshot,ref e)){
+            do{if(parents.Contains(e.Parent))children.Add((int)e.Pid);}while(Process32NextW(snapshot,ref e));
+        }
+        return children;
+    }
+
     public static int Resolve(string executable){
         try{
             var owners=new HashSet<int>();
@@ -23,6 +52,7 @@ static class HostPort
                     catch(InvalidOperationException){}
                 }
             }
+            owners.IntersectWith(DesktopChildren(executable));
             if(owners.Count!=1)throw new HttpRequestException();
             int length=0;
             // AF_INET, TCP_TABLE_OWNER_PID_LISTENER. Each row has six DWORDs.

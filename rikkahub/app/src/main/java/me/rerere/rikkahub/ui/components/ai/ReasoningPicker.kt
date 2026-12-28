@@ -48,7 +48,7 @@ import me.rerere.ui.icons.ReasoningLow
 import me.rerere.ui.icons.ReasoningMedium
 import kotlin.math.roundToInt
 
-private val levels = ReasoningLevel.entries
+private val levels = listOf(ReasoningLevel.OFF, ReasoningLevel.LOW, ReasoningLevel.MEDIUM, ReasoningLevel.HIGH)
 private val levelCount = levels.size
 private val levelShapes = levels.map { it.shape() }
 
@@ -70,7 +70,7 @@ fun ReasoningButton(
     }
 
     ToggleSurface(
-        checked = reasoningLevel.isEnabled,
+        checked = reasoningLevel in levels && reasoningLevel.isEnabled,
         onClick = { showPicker = true },
         modifier = modifier,
     ) {
@@ -133,7 +133,7 @@ fun ReasoningPicker(
             PickerValueHeader(
                 title = stringResource(R.string.reasoning_picker_title),
                 value = previewLevel,
-                hint = stringResource(R.string.reasoning_picker_hint),
+                hint = "Qwen4 · off / low / medium / high 对应原生 off / low / high / xhigh",
                 label = { it.label() },
             ) {
                 // 等级越高形状越「激烈」

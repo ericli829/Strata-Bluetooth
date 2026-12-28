@@ -45,7 +45,7 @@ class Session(Wire wire,Strata api,Files files,Action<string>? stage=null)
                     parts.SetLength(0);assembling=null;
                 }else if(!seen.Add(r)||f.seq!=0)throw new InvalidDataException();
                 if(f.op is "ping" or "hello" or "echo"){
-                    await wire.Send(f.op=="ping"?"pong":f.op,r,0,new{maxBlock=32768},f.body,token);
+                    await wire.Send(f.op=="ping"?"pong":f.op,r,0,new{maxBlock=32768,phoneTools=true},f.body,token);
                     if(f.op=="hello")stage?.Invoke("hello_sent");
                     continue;
                 }
@@ -92,7 +92,7 @@ class Session(Wire wire,Strata api,Files files,Action<string>? stage=null)
                 case "models.list":result=new{models=await api.Models(ct)};break;
                 case "chat.start":
                     if(Interlocked.Exchange(ref chatting,1)!=0)throw new InvalidDataException();
-                    try{await api.Chat(f.body,s=>Send("chat.delta",new{},Encoding.UTF8.GetBytes(s)),ct);}
+                    try{await api.Chat(f.body,s=>Send("chat.delta",new{},Encoding.UTF8.GetBytes(s)),ct,call=>Send("chat.tool",new{},call),()=>Send("chat.mcp",new{}),thought=>Send("chat.reasoning",new{},Encoding.UTF8.GetBytes(thought)));}
                     finally{Volatile.Write(ref chatting,0);}
                     break;
                 default:throw new InvalidDataException();

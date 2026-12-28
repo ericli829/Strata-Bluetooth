@@ -47,6 +47,15 @@ class ChatToolFactory(
     private val workspaceRepository: WorkspaceRepository,
     private val backgroundShellManager: BackgroundShellManager,
 ) {
+    fun phoneTools(assistant: Assistant): List<Tool> =
+        localTools.getTools(assistant.localTools).filter { it.name in local.strata.StrataProvider.allowed }.map { tool ->
+            when (tool.name) {
+                "clipboard_tool", "calendar_create", "calendar_query", "get_screen_time" ->
+                    tool.copy(needsApproval = { true })
+                else -> tool
+            }
+        }
+
     suspend fun createTools(
         settings: Settings,
         assistant: Assistant,

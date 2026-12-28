@@ -25,8 +25,8 @@ android {
         applicationId = "local.strata.rikkahub"
         minSdk = 28
         targetSdk = 37
-        versionCode = 203
-        versionName = "3.4.1"
+        versionCode = 204
+        versionName = "3.4.1-bt2"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
