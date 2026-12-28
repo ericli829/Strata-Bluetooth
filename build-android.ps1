@@ -41,21 +41,17 @@ function Install-StrataTool([string]$Url,[string]$Check,[string]$Folder,[string]
 Install-StrataTool 'https://cdn.azul.com/zulu/bin/zulu21.50.19-ca-jdk21.0.11-win_x64.zip' 'zulu21.50.19-ca-jdk21.0.11-win_x64\bin\javac.exe' $tools
 Install-StrataTool 'https://downloads.gradle.org/distributions/gradle-9.6.0-bin.zip' 'gradle-9.6.0\bin\gradle.bat' $tools 'bbaeb2fef8710818cf0e261201dab964c572f92b942812df0c3620d62a529a01'
 Install-StrataTool 'https://dl.google.com/android/repository/commandlinetools-win-17093898_latest.zip' 'cmdline-tools\bin\sdkmanager.bat' "$tools\cli24" '967ec3b35648fec8bb5720e2745b04073767a1ce'
-$opts=@()
 if($env:HTTPS_PROXY){
     $p=[uri]$env:HTTPS_PROXY
-    $opts=@('--proxy=http',"--proxy_host=$($p.Host)","--proxy_port=$($p.Port)")
     $env:GRADLE_OPTS="-Dhttps.proxyHost=$($p.Host) -Dhttps.proxyPort=$($p.Port) -Dhttp.proxyHost=$($p.Host) -Dhttp.proxyPort=$($p.Port)"
 }
-$packages=@('platforms;android-37.2','build-tools;37.0.0','cmake;3.22.1','ndk;29.0.14206865')
-$missing=@($packages | Where-Object {!(Test-Path (Join-Path $env:ANDROID_HOME ($_.Replace(';','\')+'\package.xml')))})
-if($missing.Count){
-    Write-Output "Installing $missing"
-    'n' | & "$tools\cli24\cmdline-tools\bin\sdkmanager.bat" "--sdk_root=$env:ANDROID_HOME" @opts @missing
-    if($LASTEXITCODE){throw 'SDK installation failed'}
-    foreach($package in $missing){
-        if(!(Test-Path (Join-Path $env:ANDROID_HOME ($package.Replace(';','\')+'\package.xml')))){throw "Missing $package"}
-    }
+$packages=@('platforms/android-37.2','build-tools/37.0.0','cmake/3.22.1','ndk/29.0.14206865')
+foreach($package in $packages){
+    $metadata=Join-Path $env:ANDROID_HOME "$package/package.xml"
+    if(Test-Path -LiteralPath $metadata){continue}
+    Write-Output "Installing $package"
+    'n' | & "$tools\cli24\cmdline-tools\bin\android.exe" --no-metrics "--sdk=$env:ANDROID_HOME" sdk install $package
+    if($LASTEXITCODE -or !(Test-Path -LiteralPath $metadata)){throw "SDK installation failed for $package"}
 }
 & "$tools\gradle-9.6.0\bin\gradle.bat" -p rikkahub --no-daemon --no-configuration-cache --max-workers=3 --console=plain :app:assemblePlayDebug :app:testPlayDebugUnitTest --tests 'local.strata.*'
 if($LASTEXITCODE){throw 'RikkaHub build or test failed'}
