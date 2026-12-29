@@ -1,0 +1,8 @@
+[
+  {"v":1,"op":"hello","seq":0,"bytes":0,"request":"h","args":{}},
+  {"v":1,"op":"models.list","seq":0,"bytes":0,"request":"m","args":{}},
+  {"v":1,"op":"files.list","seq":0,"bytes":0,"request":"l","args":{"dir":"opaque","q":"夜视","offset":0,"sort":"name"}},
+  {"v":1,"op":"file.prepare","seq":0,"bytes":0,"request":"p","args":{"id":"opaque"}},
+  {"v":1,"op":"file.confirm","seq":0,"bytes":0,"request":"d","args":{"request":"p","ticket":"opaque"}},
+  {"v":1,"op":"ack","seq":0,"bytes":0,"request":"d","args":{"offset":32768}}
+]

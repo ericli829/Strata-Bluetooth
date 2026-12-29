@@ -1,0 +1,78 @@
+[
+  {
+    "id": "stop",
+    "prompt": "帮我在手机文件中查找会议编号。",
+    "history": [
+      "找到唯一匹配项，会议编号 731。"
+    ],
+    "last": "停止查找，直接输出刚才找到的三位编号。",
+    "expect": "^731$"
+  },
+  {
+    "id": "permission",
+    "prompt": "查看手机里项目说明的内容。",
+    "history": [
+      "权限被拒绝。请用户重新授权。"
+    ],
+    "last": "如果权限不足就告诉我需要做什么，不要再尝试。",
+    "expect": "手机文件",
+    "forbid": "在 Strata|电脑端授权"
+  },
+  {
+    "id": "repeat",
+    "prompt": "帮我查手机文件夹中是否存在月报。",
+    "history": [
+      "搜索完成，没有匹配文件。",
+      "同一目录已搜索，没有匹配文件。"
+    ],
+    "last": "不要重复查找，直接总结已有结果。",
+    "expect": "没有|未找到|未发现|不存在|无匹配|没找到|未匹配"
+  },
+  {
+    "id": "cut",
+    "prompt": "查手机文件里的订单清单。",
+    "history": [
+      "订单号 1492，交货时间在下一段。[工具结果已截断]"
+    ],
+    "last": "只根据已有结果，输出订单号；交货时间如果不知道就写未知。",
+    "expect": "1492[\\s\\S]*未知"
+  },
+  {
+    "id": "legacy",
+    "prompt": "查一下手机目录。",
+    "previous": "我再查一下：<tool_call>\n<function=pc__terminal>\n<parameter=command>list</parameter>\n</function>\n</tool_call>\n\n[电脑 MCP 已达到本次调用轮数上限，后续工具未执行。]",
+    "last": "停止调用工具。上次并没有得到结果，只回复未确认。",
+    "expect": "^未确认[。！]?$"
+  },
+  {
+    "id": "skills",
+    "prompt": "请列出已经启用的技能。",
+    "last": "只按系统提供的技能目录名回答。不要搜索，不要列出未启用项。",
+    "expect": "qwen-image-2-1-prompter",
+    "forbid": "release-notes"
+  },
+  {
+    "id": "needed",
+    "prompt": "现在需要一次全新的查询。",
+    "last": "必须调用一次 phone_files，action=list，获取根目录列表。不要虚构文件名。",
+    "calls": 1,
+    "expect": "list"
+  },
+  {
+    "id": "round16",
+    "prompt": "查看项目当前进展。",
+    "rounds": 16,
+    "last": "不再使用工具。只返回最后一轮工具查询到的编号。",
+    "expect": "8016"
+  },
+  {
+    "id": "no-tools",
+    "prompt": "用户只需要现有结果。",
+    "history": [
+      "任务已完成，颜色为蓝色。"
+    ],
+    "last": "当前没有可用工具，立即回答任务颜色。",
+    "expect": "蓝",
+    "noTools": true
+  }
+]

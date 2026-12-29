@@ -1,0 +1,119 @@
+using System.Text;
+using System.Collections.Concurrent;
+
+class Session(Wire wire,Strata api,Files files,Action<string>? stage=null)
+{
+    readonly ConcurrentDictionary<string,CancellationTokenSource> jobs=new();
+    readonly HashSet<string> seen=[];
+    readonly MemoryStream parts=new();
+    string? assembling;
+    int part;
+    int chatting,downloading;
+    readonly ConcurrentDictionary<string,(long offset,TaskCompletionSource ack)> pending=new();
+    public async Task Run(CancellationToken ct){
+        using var link=CancellationTokenSource.CreateLinkedTokenSource(ct);
+        var token=link.Token;
+        var workers=new List<Task>();
+        try{
+            while(true){
+                using var idle=CancellationTokenSource.CreateLinkedTokenSource(token);
+                idle.CancelAfter(50000);
+                var f=await wire.Read(idle.Token);
+                string r=f.request;
+                if((seen.Count==0)!=(f.op=="hello")||seen.Count>100000)throw new InvalidDataException();
+                if(seen.Count==1)stage?.Invoke("ready");
+                if(f.op=="ack"){
+                    if(pending.TryGetValue(r,out var a)&&a.offset==f.args.GetProperty("offset").GetInt64())a.ack.TrySetResult();
+                    continue;
+                }
+                if(f.op=="cancel"){
+                    if(jobs.TryGetValue(r,out var job)){
+                        lock(job)if(jobs.ContainsKey(r))job.Cancel();
+                    }
+                    if(assembling==r){assembling=null;parts.SetLength(0);await wire.Send("error",r,0,new{code="CANCELLED"},[],token);}
+                    continue;
+                }
+                if(f.op is "chat.part" or "chat.commit"){
+                    if(assembling==null){
+                        if(!seen.Add(r))throw new InvalidDataException();
+                        assembling=r;part=0;
+                    }
+                    if(assembling!=r||f.seq!=part++||parts.Length+f.body.Length>4194304)throw new InvalidDataException();
+                    if(f.op=="chat.part"){parts.Write(f.body);continue;}
+                    if(parts.Length!=f.args.GetProperty("length").GetInt32())throw new InvalidDataException();
+                    f=f with {op="chat.start",body=parts.ToArray()};
+                    parts.SetLength(0);assembling=null;
+                }else if(!seen.Add(r)||f.seq!=0)throw new InvalidDataException();
+                if(f.op is "ping" or "hello" or "echo"){
+                    await wire.Send(f.op=="ping"?"pong":f.op,r,0,new{maxBlock=32768,phoneTools=true,chatImages=true},f.body,token);
+                    if(f.op=="hello")stage?.Invoke("hello_sent");
+                    continue;
+                }
+                var source=CancellationTokenSource.CreateLinkedTokenSource(token);
+                // Transfers have a per-block ACK timeout and a link heartbeat.
+                if(f.op!="file.confirm")source.CancelAfter(TimeSpan.FromMinutes(10));
+                if(jobs.Count>=8||!jobs.TryAdd(r,source))throw new InvalidDataException();
+                workers.RemoveAll(worker=>worker.IsCompleted);
+                workers.Add(Task.Run(async ()=>{
+                    try{await Process(f,source.Token,token);}
+                    catch{link.Cancel();}
+                    finally{lock(source){jobs.TryRemove(r,out _);source.Dispose();}}
+                }));
+            }
+        }finally{
+            link.Cancel();
+            await Task.WhenAll(workers);
+        }
+    }
+    async Task Process(Frame f,CancellationToken ct,CancellationToken link){
+        int seq=0;
+        Task Send(string op,object args,byte[]? data=null)=>wire.Send(op,f.request,seq++,args,data??[],link);
+        object result=new{};
+        try{
+            var a=f.args;
+            string Arg(string k)=>a.GetProperty(k).GetString()!;
+            switch(f.op){
+                case "files.roots":result=files.Roots();break;
+                case "files.list":result=files.List(Arg("dir"),Arg("q"),a.GetProperty("offset").GetInt32(),Arg("sort"),ct);break;
+                case "file.prepare":result=files.Prepare(Arg("id"),f.request);break;
+                case "file.reject":files.Reject(Arg("ticket"));break;
+                case "image.preview":
+                case "file.confirm":
+                    if(Interlocked.Exchange(ref downloading,1)!=0)throw new UnauthorizedAccessException();
+                    try{
+                        async Task Chunk(long offset,byte[] data){
+                            var ack=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                            pending[f.request]=(offset+data.Length,ack);
+                            ct.ThrowIfCancellationRequested();
+                            await Send("file.chunk",new{offset},data);
+                            await ack.Task.WaitAsync(TimeSpan.FromSeconds(30),ct);
+                        }
+                        result=f.op=="image.preview"?await files.Preview(Arg("path"),Chunk,ct):
+                            await files.Download(Arg("ticket"),Arg("request"),Chunk,ct);
+                    }finally{pending.TryRemove(f.request,out _);Volatile.Write(ref downloading,0);}
+                    break;
+                case "models.list":result=new{models=await api.Models(ct)};break;
+                case "chat.start":
+                    if(Interlocked.Exchange(ref chatting,1)!=0)throw new InvalidDataException();
+                    try{
+                        stage?.Invoke("chat_start");
+                        await api.Chat(f.body,s=>Send("chat.delta",new{},Encoding.UTF8.GetBytes(s)),ct,call=>{stage?.Invoke("phone_tool");return Send("chat.tool",new{},call);},()=>Send("chat.mcp",new{}),thought=>Send("chat.reasoning",new{},Encoding.UTF8.GetBytes(thought)),stage);
+                        stage?.Invoke("chat_done");
+                    }
+                    finally{Volatile.Write(ref chatting,0);}
+                    break;
+                default:throw new InvalidDataException();
+            }
+            ct.ThrowIfCancellationRequested();
+        }catch(Exception e){
+            var code=ct.IsCancellationRequested?"CANCELLED":e switch{
+                TimeoutException=>"LINK_LOST",
+                IOException{Message:"EXPIRED" or "STALE_FILE"}=>e.Message,
+                InvalidOperationException{Message:"AUTH_FAILED"}=>"AUTH_FAILED",
+                HttpRequestException or InvalidOperationException=>"UPSTREAM_UNAVAILABLE",
+                _=>"ACCESS_DENIED"};
+            await Send("error",new{code});return;
+        }
+        await Send("done",result);
+    }
+}
