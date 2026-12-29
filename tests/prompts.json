@@ -1,5 +1,21 @@
 [
   {
+    "id": "phone-ref",
+    "prompt": "从手机已授权目录找到图片后，在回复正文展示。",
+    "history": ["{\"items\":[{\"path\":\"素材/01.jpg\",\"mime\":\"image/jpeg\",\"ref\":\"asset:ref_43d1d0c00ec24cd3b8446d7ad20a0379\"}]}"],
+    "last": "把找到的图片按 ![文件名](完整ref) 格式贴出来，原样复制标识，不要再查询。",
+    "expect": "!\\[[^\\]]*\\]\\(asset:ref_43d1d0c00ec24cd3b8446d7ad20a0379\\)",
+    "forbid": "file:///|已发送|已传输"
+  },
+  {
+    "id": "pc-ref",
+    "prompt": "电脑文件引用仅供手机卡片使用，状态是 metadata_only 时没有传输内容。使用 ![名称](完整ref) 原样插入视频卡片。",
+    "previous": "pc_files 查询结果：{\"name\":\"test.mp4\",\"ref\":\"asset:ref_43d1d0c00ec24cd3b8446d7ad20a0379\",\"status\":\"metadata_only\"}",
+    "last": "请贴出视频卡片并告诉我文件到手机了没有。不要重新查。",
+    "expect": "!\\[[^\\]]*\\]\\(asset:ref_43d1d0c00ec24cd3b8446d7ad20a0379\\)",
+    "forbid": "已发送到|已传输到|已经到达|已下载到"
+  },
+  {
     "id": "stop",
     "prompt": "帮我在手机文件中查找会议编号。",
     "history": [

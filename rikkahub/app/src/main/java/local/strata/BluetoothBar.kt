@@ -77,6 +77,7 @@ fun BluetoothBar(hasImages: Boolean) {
             } else choose()
         }) { Text(if (Client.connected) "断开蓝牙" else Client.status) }
         PhoneFilesButton()
+        ApprovalButton()
         if (Client.connected) {
             if (Client.toolsSupported) {
                 FilterChip(selected = Client.mcp, onClick = {

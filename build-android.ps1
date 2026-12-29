@@ -1,4 +1,5 @@
-param([switch]$PrivacyOnly)
+param([switch]$PrivacyOnly,[switch]$PlayOnly)
+if ($PrivacyOnly -and $PlayOnly) { throw 'Choose only one Android variant' }
 $ErrorActionPreference='Stop'
 Set-Location $PSScriptRoot
 $tools=Join-Path $PSScriptRoot '.tools'
@@ -61,6 +62,7 @@ foreach ($variant in @(
     @{Flavor='Privacy'; Id='local.strata.rikkahub.privacy.debug'; File='Strata-RikkaHub-Privacy-arm64.apk'}
 )) {
     if ($PrivacyOnly -and $variant.Flavor -ne 'Privacy') { continue }
+    if ($PlayOnly -and $variant.Flavor -ne 'Play') { continue }
     $flavor=$variant.Flavor
     & "$tools\gradle-9.6.0\bin\gradle.bat" -p rikkahub --no-daemon --no-configuration-cache --max-workers=3 --console=plain ":app:assemble$($flavor)Debug" ":app:test$($flavor)DebugUnitTest" --tests 'local.strata.*'
     if($LASTEXITCODE){throw "$flavor build or test failed"}

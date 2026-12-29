@@ -25,13 +25,26 @@ static class ToolRegression {
         }
     }
     public static async Task Run(){
+        foreach(var last in new[]{"再试一次？","查看手机文件","再试一次并贴出来","不要看图"}){
+            var history=JsonSerializer.SerializeToElement(new[]{
+                new{role="user",content="描述电脑图片 E:/album/test.jpg 的颜色"},
+                new{role="assistant",content="files__read_media_file 拒绝访问。"},
+                new{role="user",content=last}});
+            var hint=Strata.MediaHint(history,true,out var direct);
+            if(direct!=(last=="再试一次？") || (last is "查看手机文件" or "不要看图")&&hint.Length>0)
+                throw new Exception("Media policy selected the wrong device or hid a requested tool");
+        }
+        Console.WriteLine("PASS scoped media retry and phone isolation");
         var rejected=S(new{strata_rejected_tool_calls=new[]{new{name="pc__terminal"}},choices=new[]{new{delta=new{},finish_reason="stop"}}});
         var cut=S(new{strata_unread_tool_markup=new{reason="cut_off",chars=0},choices=new[]{new{delta=new{},finish_reason="length"}}});
         var ok=Fn("get_time_info","{}");
         var limit=Mcp(new{@event="limit",max_rounds=16});
+        var media=Mcp(new{@event="call",name="files__read_media_file",arguments=new{path="E:/a.jpg"}});
+        var denied=Mcp(new{@event="result",ok=false,text="denied"});
         var bad=Text("<tool_call><function=pc__terminal>bad</function></tool_call>");
         var truncated=Mcp(new{@event="result",truncated=true,ok=true,text="731"});
         var tests=new Case[]{
+            new("media-repeat",[media,denied,media,denied,Text("半句")],"已停止"),
             new("normal",[Text("已完成"),End("stop")],"已完成"),
             new("phone-ok",[ok,End("tool_calls")],"",Calls:1),
             new("phone-cut",[Fn("get_time_info","{"),cut],"上限"),

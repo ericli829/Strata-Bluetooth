@@ -117,5 +117,6 @@ if __name__ == "__main__":
         disk = json.loads(saved.read_text(encoding="utf-8-sig")).get("disk")
         if disk and disk["args"][1:3] == ["--read-only", "--confine-roots"]:
             config["disk"] = dict(config["files"], args=[config["files"]["args"][0], *disk["args"][1:]])
+            config["files"]["args"][0] = str(root/"workspace-files.mjs")
     saved.write_text(json.dumps(config, indent=2), encoding="utf-8")
     print("Verified MCP configuration ready")

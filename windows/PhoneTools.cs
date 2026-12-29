@@ -5,9 +5,14 @@ sealed class PhoneTools
 {
     static readonly HashSet<string> Allowed=[
         "get_time_info","ask_user","chart_display","eval_javascript","clipboard_tool",
-        "text_to_speech","get_screen_time","calendar_query","calendar_create","phone_files"];
+        "text_to_speech","get_screen_time","calendar_query","calendar_create","phone_files","pc_files"];
     public readonly List<object> Definitions=[];
     readonly HashSet<string> names=[];
+    public bool CanReferencePcFiles=>names.Contains("pc_files");
+    public void OmitMetadataLookup(){
+        if(names.Remove("pc_files"))
+            Definitions.RemoveAll(d=>JsonSerializer.SerializeToElement(d).GetProperty("function").GetProperty("name").GetString()=="pc_files");
+    }
     readonly SortedDictionary<int,Call> calls=[];
     public bool Pending=>calls.Count>0;
     public bool Truncated;

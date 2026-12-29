@@ -25,9 +25,16 @@ sealed class Files(Dictionary<string,string> roots)
     public long Reads;
     public Func<long> Now=()=>Environment.TickCount64;
     static string Id()=>Guid.NewGuid().ToString("N");
+    internal static bool Protected(string path){
+        var windows=Environment.GetFolderPath(Environment.SpecialFolder.Windows);
+        if(windows.Length>0 && (path.Equals(windows,StringComparison.OrdinalIgnoreCase) ||
+           path.StartsWith(windows+"\\",StringComparison.OrdinalIgnoreCase)))return true;
+        string first=path[3..].Split('\\',2)[0].ToUpperInvariant();
+        return first is "SYSTEM VOLUME INFORMATION" or "$RECYCLE.BIN" or "PAGEFILE.SYS" or "HIBERFIL.SYS" or "SWAPFILE.SYS" or "BOOT" or "RECOVERY";
+    }
     static void Check(string path){
         if(!Path.IsPathFullyQualified(path)||path.StartsWith('\\')||path.AsSpan(2).Contains(':')||
-           new DriveInfo(path[..3]).DriveType!=DriveType.Fixed)throw new UnauthorizedAccessException();
+           new DriveInfo(path[..3]).DriveType!=DriveType.Fixed || Protected(path))throw new UnauthorizedAccessException();
         for(string? p=path;p!=null;p=Path.GetDirectoryName(p))
             if((File.GetAttributes(p)&(FileAttributes.ReparsePoint|FileAttributes.Offline|FileAttributes.Device|(FileAttributes)0x440000))!=0)
                 throw new UnauthorizedAccessException();
@@ -47,10 +54,35 @@ sealed class Files(Dictionary<string,string> roots)
     }
     static bool Same(Entry e,Info i)=>e.Meta.volume==i.volume&&e.Meta.indexHi==i.indexHi&&e.Meta.indexLo==i.indexLo&&
         e.Meta.cl==i.cl&&e.Meta.ch==i.ch&&(e.Dir||e.Meta.Size==i.Size&&e.Meta.Time==i.Time);
+    static string Revision(Entry e)=>Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(
+        $"{e.Path}|{e.Meta.volume}|{e.Meta.indexHi}|{e.Meta.indexLo}|{e.Meta.cl}|{e.Meta.ch}|{e.Meta.Time}|{e.Meta.Size}")));
+    public string[] SharedPaths()=>roots.Values.Where(r=>r.Length<=256&&Directory.Exists(r)).ToArray();
+    public bool FullRead(){
+        var drives=DriveInfo.GetDrives().Where(d=>d.DriveType==DriveType.Fixed&&d.IsReady).ToArray();
+        return drives.Length>0&&drives.All(d=>roots.Values.Contains(d.RootDirectory.FullName,StringComparer.OrdinalIgnoreCase));
+    }
+    public object Resolve(string path,string? version=null,string? query=null,int offset=0,CancellationToken ct=default){
+        if(!Path.IsPathFullyQualified(path)||path.StartsWith('\\')||path.Length>1024)
+            throw new UnauthorizedAccessException();
+        path=Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));
+        var root=roots.Values.FirstOrDefault(r=>path.Equals(Path.TrimEndingDirectorySeparator(r),StringComparison.OrdinalIgnoreCase)
+            ||path.StartsWith(r.TrimEnd('\\')+"\\",StringComparison.OrdinalIgnoreCase))??throw new UnauthorizedAccessException();
+        var entry=Inspect(root,path);
+        if(entry.Dir){
+            if(query==null||version!=null)throw new UnauthorizedAccessException();
+            var dir=Id();
+            if(ids.Count>=20000)throw new InvalidDataException();
+            ids[dir]=entry;
+            try{return List(dir,query,offset,"name",ct);}
+            finally{ids.TryRemove(dir,out _);}
+        }
+        if(version!=null&&Revision(entry)!=version)throw new IOException("STALE_FILE");
+        return Item(entry);
+    }
     object Item(Entry e,string? alias=null){
         if(ids.Count>=20000)throw new InvalidDataException();
         string id=Id();ids[id]=e;
-        return new{id,name=alias??Path.GetFileName(e.Path),kind=e.Dir?"dir":"file",size=e.Meta.Size,modified=DateTime.FromFileTimeUtc(e.Meta.Time)};
+        return new{id,name=alias??Path.GetFileName(e.Path),kind=e.Dir?"dir":"file",size=e.Meta.Size,modified=DateTime.FromFileTimeUtc(e.Meta.Time),version=e.Dir?"":Revision(e)};
     }
     public object Roots(){
         var items=new List<object>();

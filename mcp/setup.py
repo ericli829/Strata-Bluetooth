@@ -13,7 +13,7 @@ src = Path(__file__).resolve().parent
 dest = Path(os.environ["LOCALAPPDATA"]) / "StrataBluetooth" / "toolkit"
 dest.mkdir(parents=True, exist_ok=True)
 os.chdir(dest)
-for item in ("package.json", "server.mjs", "browser.mjs", "web.mjs", "search.py", "verify.py"):
+for item in ("package.json", "server.mjs", "browser.mjs", "web.mjs", "workspace-files.mjs", "search.py", "verify.py"):
     shutil.copy2(src / item, dest / item)
 if (src / "package-lock.json").exists():
     shutil.copy2(src / "package-lock.json", dest / "package-lock.json")

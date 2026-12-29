@@ -15,6 +15,10 @@ object Client {
     var mcp by mutableStateOf(false)
     var toolsSupported by mutableStateOf(false)
     var chatImages by mutableStateOf(false)
+    var peer by mutableStateOf("")
+    var canRequestAccess by mutableStateOf(false)
+    var pcFullRead by mutableStateOf(false)
+    var roots by mutableStateOf<List<String>?>(null)
     var connected by mutableStateOf(false)
     private var wire: Wire? = null
     private var close: () -> Unit = {}
@@ -41,6 +45,12 @@ object Client {
         send("models.list")
     }
     @Synchronized fun lost() {
+        PhoneVision.clear()
+        Attachments.disconnect()
+        roots=null
+        canRequestAccess=false
+        pcFullRead=false
+        peer=""
         wire = null
         mcp = false
         toolsSupported = false
@@ -91,10 +101,15 @@ object Client {
     }
 
     suspend fun receive(f: Frame) {
+        if (Attachments.accept(f)) return
         if (PcImages.accept(f)) return
         val error = if (f.op == "error") errorText(f.args.optString("code")) else null
         if (error != null) info = error
+        if (f.args.optBoolean("accessRequested")) info="已发送请求，请在电脑托盘确认并重新连接"
+        if(f.args.has("fullRead"))pcFullRead=f.args.optBoolean("fullRead")
         if (f.args.has("models")) {
+            canRequestAccess=f.args.optBoolean("canRequestAccess")
+            roots=f.args.optJSONArray("attachmentRoots")?.let { a-> List(a.length()){ a.getString(it) } }
             model = f.args.getJSONArray("models").optString(0)
             info = if (model.isEmpty()) "未加载模型" else ""
         }

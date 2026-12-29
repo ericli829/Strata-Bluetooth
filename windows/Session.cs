@@ -9,6 +9,7 @@ class Session(Wire wire,Strata api,Files files,Action<string>? stage=null)
     string? assembling;
     int part;
     int chatting,downloading;
+    int accessRequested;
     readonly ConcurrentDictionary<string,(long offset,TaskCompletionSource ack)> pending=new();
     public async Task Run(CancellationToken ct){
         using var link=CancellationTokenSource.CreateLinkedTokenSource(ct);
@@ -74,6 +75,16 @@ class Session(Wire wire,Strata api,Files files,Action<string>? stage=null)
             string Arg(string k)=>a.GetProperty(k).GetString()!;
             switch(f.op){
                 case "files.roots":result=files.Roots();break;
+                case "files.requestAccess":
+                    if(files.FullRead()){result=new{fullRead=true};break;}
+                    if(Interlocked.Exchange(ref accessRequested,1)!=0)throw new UnauthorizedAccessException();
+                    stage?.Invoke("request_all_drives");
+                    result=new{accessRequested=true};break;
+                case "file.resolve":
+                    result=files.Resolve(Arg("path"),a.TryGetProperty("version",out var version)?version.GetString():null,
+                        a.TryGetProperty("query",out var query)?query.GetString():null,
+                        a.TryGetProperty("offset",out var offset)?offset.GetInt32():0,ct);
+                    break;
                 case "files.list":result=files.List(Arg("dir"),Arg("q"),a.GetProperty("offset").GetInt32(),Arg("sort"),ct);break;
                 case "file.prepare":result=files.Prepare(Arg("id"),f.request);break;
                 case "file.reject":files.Reject(Arg("ticket"));break;
@@ -92,7 +103,7 @@ class Session(Wire wire,Strata api,Files files,Action<string>? stage=null)
                             await files.Download(Arg("ticket"),Arg("request"),Chunk,ct);
                     }finally{pending.TryRemove(f.request,out _);Volatile.Write(ref downloading,0);}
                     break;
-                case "models.list":result=new{models=await api.Models(ct)};break;
+                case "models.list":result=new{models=await api.Models(ct),attachmentRoots=files.SharedPaths(),canRequestAccess=true,fullRead=files.FullRead()};break;
                 case "chat.start":
                     if(Interlocked.Exchange(ref chatting,1)!=0)throw new InvalidDataException();
                     try{

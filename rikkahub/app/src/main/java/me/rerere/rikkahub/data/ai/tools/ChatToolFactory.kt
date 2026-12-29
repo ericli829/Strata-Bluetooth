@@ -48,13 +48,21 @@ class ChatToolFactory(
     private val backgroundShellManager: BackgroundShellManager,
 ) {
     fun phoneTools(assistant: Assistant): List<Tool> =
-        localTools.getTools(assistant.localTools).filter { it.name in local.strata.StrataProvider.allowed }.map { tool ->
-            when (tool.name) {
-                "clipboard_tool", "calendar_create", "calendar_query", "get_screen_time" ->
-                    tool.copy(needsApproval = { true })
-                else -> tool
-            }
-        } + if (local.strata.Client.chatImages) local.strata.phoneFileTools(context) else emptyList()
+        buildList<Tool> {
+            addAll(localTools.getTools(assistant.localTools).filter { it.name in local.strata.StrataProvider.allowed })
+            if (local.strata.Client.chatImages) addAll(local.strata.phoneFileTools(context))
+            if (local.strata.Client.roots?.isNotEmpty() == true) add(local.strata.pcFileTool(context))
+        }.map { tool ->
+            tool.copy(needsApproval = { input ->
+                val action = (input as? kotlinx.serialization.json.JsonObject)?.get("action")?.toString()?.trim('"')
+                val key = if (tool.name != "phone_files") tool.name else when(action) {
+                    "read" -> "phone_read"
+                    "view_image" -> "phone_image"
+                    else -> tool.name
+                }
+                local.strata.askBefore(local.strata.Policy.mode(context, key), tool.name, action)
+            })
+        }
 
     suspend fun createTools(
         settings: Settings,

@@ -18,6 +18,7 @@ class Tray : ApplicationContext
     CancellationTokenSource? active;
     string? peer;
     readonly Dictionary<string,string> shares;
+    readonly ToolStripMenuItem allDrives=new("允许完全访问 · 所有固定盘（只读）");
     const string Vault="StrataBluetooth";
     int Port => (int)(settings.GetValue("Port")??0);
     Strata CreateApi(Action<string> status){
@@ -35,6 +36,37 @@ class Tray : ApplicationContext
         var folders=new ToolStripMenuItem("手机 · 电脑文件");
         var fixedItems=new List<ToolStripMenuItem>();
         var shareKeys=new List<string>();
+        var drives=DriveInfo.GetDrives().Where(d=>d.DriveType==DriveType.Fixed && d.IsReady)
+            .Select(d=>d.RootDirectory.FullName).ToArray();
+        void RefreshAll(){
+            allDrives.Checked=drives.Length>0 && drives.All(d=>roots.Values.Contains(d,StringComparer.OrdinalIgnoreCase));
+        }
+        allDrives.Click+=(_,_)=>{
+            if(settings.GetValue("Device") is not string bound){MessageBox.Show("请先绑定手机。");return;}
+            bool grant=!allDrives.Checked;
+            var prompt=grant
+                ? $"允许已绑定手机读取和下载 {string.Join("、",drives)} 中可访问的非系统文件？包括个人文档。不会开放写入或删除。"
+                : "停止共享所有固定盘？单独添加的目录仍保留。";
+            if(MessageBox.Show(prompt+"\n将断开蓝牙使范围立即生效。电脑 MCP 有独立的只读范围。","文件访问审批",MessageBoxButtons.YesNo,MessageBoxIcon.Warning,MessageBoxDefaultButton.Button2)!=DialogResult.Yes)return;
+            foreach(var drive in drives){
+                var alias=drive[0]+" 盘";
+                var key="PhoneDrive"+drive[0];
+                if(grant){
+                    roots[alias]=drive;
+                    settings.SetValue(key+"Path",drive);
+                    settings.SetValue(key,bound);
+                }else{
+                    roots.Remove(alias);
+                    settings.DeleteValue(key,false);
+                    settings.DeleteValue(key+"Path",false);
+                }
+                fixedItems.Single(i=>i.ToolTipText==drive && i.Text=="长期共享 "+alias).Checked=grant;
+            }
+            RefreshAll();
+            active?.Cancel();
+        };
+        fixedItems.Add(allDrives);
+        folders.DropDownItems.Add(allDrives);
         void Offer(string alias,string path,string key){
             shareKeys.Add(key);
             var item=new ToolStripMenuItem("长期共享 "+alias){ToolTipText=path};
@@ -59,6 +91,7 @@ class Tray : ApplicationContext
                     roots.Add(alias,path);
                 }
                 item.Checked=!item.Checked;
+                RefreshAll();
                 active?.Cancel();
             };
             fixedItems.Add(item);
@@ -67,7 +100,8 @@ class Tray : ApplicationContext
         if(Environment.GetEnvironmentVariable("STRATA_WORKSPACE",EnvironmentVariableTarget.User) is {Length:>0} workspace)
             Offer("StrataWorkspace",workspace,"PhoneWorkspace");
         Offer("Shared",Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"StrataBluetooth","Shared"),"PhoneShared");
-        foreach(var drive in new[]{"C","D","E"})Offer(drive+" 盘",drive+@":\","PhoneDrive"+drive);
+        foreach(var drive in drives)Offer(drive[0]+" 盘",drive,"PhoneDrive"+drive[0]);
+        RefreshAll();
         folders.DropDownItems.Add("添加临时目录",null,(_,_)=>{
             using var dlg=new FolderBrowserDialog();
             if(dlg.ShowDialog()!=DialogResult.OK||roots.Count>=20)return;
@@ -212,6 +246,12 @@ class Tray : ApplicationContext
             using var api=CreateApi(name=>ui.BeginInvoke(()=>model.Text=name));
             var session=new Session(wire,api,new Files(new(shares)),stage=>{
                 TraceStage(stage);
+                if(stage=="request_all_drives"){
+                    ui.BeginInvoke(()=>{
+                        if(active==stop && !stop.IsCancellationRequested && !allDrives.Checked)allDrives.PerformClick();
+                    });
+                    return;
+                }
                 if(stage is not ("hello_sent" or "ready"))return;
                 ui.BeginInvoke(()=>{
                     if(active==stop)state.Text=stage=="ready"?"已连接 "+peer:"握手已回复，等待手机确认";

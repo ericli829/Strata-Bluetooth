@@ -3,6 +3,7 @@ using System.Text;
 using System.Security.Cryptography;
 using System.Net;
 if(args is ["--regression"]){await ToolRegression.Run();return;}
+if(args is ["--route",var scenario,var image]){await MediaRoute.Run(scenario,image);return;}
 if(args is ["--prompts",var promptFile,var filter]){await PromptTests.Run(promptFile,filter);return;}
 
 if(args is ["--check-shares",..]){
@@ -180,6 +181,18 @@ try{
     File.WriteAllBytes(picture,content);
     using(var received=new MemoryStream()){
         var preview=new Files(new(){["test"]=root});
+        var meta=J(preview.Resolve(picture));
+        var revision=meta.GetProperty("version").GetString()!;
+        Check(preview.Reads==0 && revision.Length==64);
+        Check(J(preview.Resolve(root,null,"图片")).GetProperty("items")[0].GetProperty("version").GetString()==revision);
+        var reconnect=new Files(new(){["test"]=root});
+        Check(J(reconnect.Resolve(picture,revision)).GetProperty("size").GetInt64()==content.Length);
+        try{reconnect.Resolve(picture,"wrong");throw new Exception("stale accepted");}
+        catch(IOException e)when(e.Message=="STALE_FILE"){}
+        try{new Files(new()).Resolve(picture,revision);throw new Exception("revoked accepted");}
+        catch(UnauthorizedAccessException){}
+        Check(reconnect.Reads==0);
+        Console.WriteLine("PASS attachment metadata, list, reconnect, revision and revocation");
         await preview.Preview(picture,(offset,data)=>{Check(offset==received.Length);received.Write(data);return Task.CompletedTask;},ct);
         Check(received.ToArray().SequenceEqual(content));
         await Reject(()=>preview.Preview(file,(_,_)=>Task.CompletedTask,ct));

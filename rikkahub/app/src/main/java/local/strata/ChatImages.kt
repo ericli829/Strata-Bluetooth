@@ -27,6 +27,10 @@ internal suspend fun encodePhoto(url: String): String = withContext(Dispatchers.
         if (!src.isFile) throw java.io.FileNotFoundException("图片附件已不可用，请重新选择")
         ImageDecoder.createSource(src)
     }
+    encodeSource(source)
+}
+
+internal fun encodeSource(source:ImageDecoder.Source):String {
     val bmp = ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
         val w = info.size.width
         val h = info.size.height
@@ -34,7 +38,7 @@ internal suspend fun encodePhoto(url: String): String = withContext(Dispatchers.
         if (edge > 1536) decoder.setTargetSize(maxOf(1,(w*1536L/edge).toInt()),maxOf(1,(h*1536L/edge).toInt()))
         decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
     }
-    try {
+    return try {
         val bytes = ByteArrayOutputStream()
         for (quality in listOf(85,70,50,30,15)) {
             bytes.reset()
@@ -123,6 +127,20 @@ object PcImages {
 fun PcPicture(url:String,alt:String?) {
     val path=remember(url){pcPath(url)}
     if(path==null){ Text(alt ?: "不支持的图片地址");return }
+    val ctx=androidx.compose.ui.platform.LocalContext.current
+    val optedIn=remember(Policy.revision,Client.peer){
+        Policy.mode(ctx,"transfer")!=Approval.MANUAL && Policy.mode(ctx,"pc_files")!=Approval.MANUAL
+    }
+    var verified by remember(path,Client.peer,Attachments.revision){mutableStateOf<String?>(null)}
+    LaunchedEffect(path,Client.roots,optedIn){
+        if(optedIn && !Client.roots.isNullOrEmpty() && verified==null && PcImages.cache[path]==null){
+            try {
+                val arg=kotlinx.serialization.json.JsonObject(mapOf("path" to kotlinx.serialization.json.JsonPrimitive(path)))
+                verified=org.json.JSONObject(Attachments.lookup(ctx,arg)).getString("ref")
+            }catch(_:Exception){ /* Leave manual image.preview available on legacy paths. */ }
+        }
+    }
+    verified?.let { AttachmentCard(it);return }
     Column {
         val source=PcImages.cache[path]
         if(source!=null) ZoomableAsyncImage(source,alt,Modifier.fillMaxWidth().heightIn(min=100.dp,max=420.dp))

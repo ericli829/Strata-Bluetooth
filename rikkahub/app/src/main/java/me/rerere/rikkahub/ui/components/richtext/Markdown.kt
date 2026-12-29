@@ -176,7 +176,13 @@ fun MarkdownBlock(
             },
             image = { image, _ ->
                 val source = local.strata.LocalPictures.current[image.url]
-                if (source == null) {
+                val document = local.strata.LocalDocuments.current[image.url]
+                if (document != null) {
+                    Text("用户文档 · " + document.fileName)
+                    local.strata.AvailableFile(android.net.Uri.parse(document.url),document.fileName,document.mime)
+                } else if (source == null && image.url.startsWith("asset:")) {
+                    local.strata.AttachmentCard(image.url)
+                } else if (source == null) {
                     local.strata.PcPicture(image.url,image.alt)
                 } else {
                     Column {
