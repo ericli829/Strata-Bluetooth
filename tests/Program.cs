@@ -2,7 +2,44 @@ using System.Text.Json;
 using System.Text;
 using System.Security.Cryptography;
 using System.Net;
+if(args is ["--regression"]){await ToolRegression.Run();return;}
+if(args is ["--route",var scenario,var image]){await MediaRoute.Run(scenario,image);return;}
+if(args is ["--prompts",var promptFile,var filter]){await PromptTests.Run(promptFile,filter);return;}
 
+if(args is ["--check-shares",..]){
+    var shareTest=new Files(args.Skip(1).ToDictionary(p=>p,p=>p));
+    var rootResult=J(shareTest.Roots());
+    foreach(var entry in rootResult.GetProperty("items").EnumerateArray()){
+        var listed=J(shareTest.List(entry.GetProperty("id").GetString()!,"",0,"name",CancellationToken.None));
+        Console.WriteLine($"{entry.GetProperty("name")} visible first page: {listed.GetProperty("items").GetArrayLength()}");
+    }
+    Check(rootResult.GetProperty("skipped").GetInt32()==0);
+    return;
+}
+if(args is ["--skills",var skillHost]){
+    var cred=new Windows.Security.Credentials.PasswordVault().Retrieve("StrataBluetooth","local");
+    cred.RetrievePassword();
+    using var deadline=new CancellationTokenSource(TimeSpan.FromSeconds(22));
+    using var service=new Strata(HostPort.Resolve(skillHost),cred.Password,_=>{});
+    var model=(await service.Models(deadline.Token)).First();
+    var payload=JsonSerializer.SerializeToUtf8Bytes(new{model,max_tokens=200,strata_mcp=true,effort="off",temperature=0,
+        messages=new[]{new{role="user",content="请只用 disk__read_text_file 读取 qwen-image-2-1-prompter 技能的 SKILL.md。不要执行脚本。读完仅返回技能名称及一个引用文件的文件名。"}}});
+    await service.Chat(payload,part=>{Console.Write(part);return Task.CompletedTask;},deadline.Token,trace:Console.WriteLine);
+    return;
+}
+if(args is ["--vision",var visionHost,var imageFile]){
+    var cred=new Windows.Security.Credentials.PasswordVault().Retrieve("StrataBluetooth","local");
+    cred.RetrievePassword();
+    using var limit=new CancellationTokenSource(TimeSpan.FromSeconds(18));
+    using var vision=new Strata(HostPort.Resolve(visionHost),cred.Password,_=>{});
+    var model=(await vision.Models(limit.Token)).First();
+    var url="data:image/jpeg;base64,"+Convert.ToBase64String(File.ReadAllBytes(imageFile));
+    var payload=JsonSerializer.SerializeToUtf8Bytes(new{model,max_tokens=32,effort="off",temperature=0,
+        messages=new[]{new{role="user",content=new object[]{new{type="image_url",image_url=new{url}},
+        new{type="text",text="Which colors are on the left and right of the image? Reply using two English color names only."}}}}});
+    await vision.Chat(payload,part=>{Console.Write(part);return Task.CompletedTask;},limit.Token);
+    return;
+}
 if(args is ["--live-tools",var host]){
     var credential=new Windows.Security.Credentials.PasswordVault().Retrieve("StrataBluetooth","local");
     credential.RetrievePassword();
@@ -96,6 +133,11 @@ await Reject(()=>Task.FromResult(tools.Complete()));
 await Reject(()=>Task.FromResult(tools.History(J(new[]{new{role="tool",tool_call_id="fake",content="x"}}))));
 await Reject(()=>Task.FromResult(new PhoneTools(J(new{tools=new[]{new{type="function",function=new{name="file.confirm",parameters=new{type="object"}}}}}))));
 Console.WriteLine("PASS split tool arguments, truncation, unmatched results, file operation denial");
+object[] ImageRequest(string url)=>tools.History(J(new[]{new{role="user",content=new object[]{
+    new{type="text",text="image"},new{type="image_url",image_url=new{url}}}}}));
+Check(J(ImageRequest("data:image/jpeg;base64,/9j/2Q=="))[0].GetProperty("content").GetArrayLength()==2);
+await Reject(()=>Task.FromResult(ImageRequest("file:///C:/private.jpg")));
+await Reject(()=>Task.FromResult(ImageRequest("https://example.com/private.jpg")));
 var data=RandomNumberGenerator.GetBytes(32768);
 using var stream=new Fragments();
 var wire=new Wire(stream,stream);
@@ -118,14 +160,90 @@ Check(result=="你好🙂");
 using var stop=new CancellationTokenSource();
 await Reject(()=>api.Chat(chat,s=>{stop.Cancel();return Task.CompletedTask;},stop.Token));
 Console.WriteLine("PASS mock models, split multiline SSE, cancellation");
+using(var limitedApi=new Strata(18500,"",_=>{},new LimitMock())){
+    await limitedApi.Models(ct);
+    var summary="";
+    await limitedApi.Chat("""{"model":"test","strata_mcp":true,"messages":[{"role":"user","content":"总结"}]}"""u8.ToArray(),s=>{summary+=s;return Task.CompletedTask;},ct);
+    Check(summary=="最终结论");
+    Console.WriteLine("PASS round limit replaces split XML with one tool-free answer");
+}
 
 string root=Directory.CreateTempSubdirectory().FullName;
 try{
+    var privateStore=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"StrataBluetooth","EdgeProfiles");
+    Check(Files.Protected(privateStore)&&Files.Protected(Path.Combine(privateStore,"x.com","test")));
+    Check(!Files.Protected(privateStore+"-unrelated"));
+    Console.WriteLine("PASS private browser directory excluded from Bridge");
+    {
+        var requests=new WriteRequests();
+        string target=Path.Combine(root,"说明.txt");
+        string body="单次批准";
+        string hash=Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(body)));
+        string Propose(string path){
+            var message=requests.Offer(JsonSerializer.SerializeToUtf8Bytes(new{id="pending",name="pc_request_write",
+                input=JsonSerializer.Serialize(new{path,content=body})}));
+            var input=JsonSerializer.Deserialize<JsonElement>(message).GetProperty("input").GetString();
+            return JsonSerializer.Deserialize<JsonElement>(input!).GetProperty("proposal").GetString()!;
+        }
+        var key=Propose(target);
+        Check(!File.Exists(target));
+        await Reject(()=>Task.FromResult(new WriteRequests().Confirm(key,target,hash,ct)));
+        await Reject(()=>Task.FromResult(requests.Confirm(Propose(target),target,"wrong",ct)));
+        await Reject(()=>Task.FromResult(requests.Confirm(Propose(target),target+"x",hash,ct)));
+        var script=Path.ChangeExtension(target,"cmd");
+        await Reject(()=>Task.FromResult(requests.Confirm(Propose(script),script,hash,ct)));
+        requests.Confirm(key,target,hash,ct);
+        Check(File.ReadAllText(target)==body);
+        await Reject(()=>Task.FromResult(requests.Confirm(key,target,hash,ct)));
+        await Reject(()=>Task.FromResult(requests.Confirm(Propose(target),target,hash,ct)));
+        File.Delete(target);
+        Console.WriteLine("PASS one-time write, link isolation, tamper, extension, overwrite and replay rejection");
+    }
+    {
+        var visible=new Files(new(){["test"]=root});
+        byte[] sample=[255,216,255,217];
+        var sha=Convert.ToHexString(SHA256.HashData(sample)).ToLowerInvariant();
+        var photo=Path.Combine(root,"strata-web-"+sha+".jpg");
+        var receipt="strata-web:"+sha+"\nmetadata";
+        File.WriteAllBytes(photo,sample);
+        Check((await visible.ScreenshotLink(receipt,ct,root)).Contains("![网页截图](file:///"));
+        await Reject(()=>new Files(new()).ScreenshotLink(receipt,ct,root));
+        await Reject(()=>visible.ScreenshotLink("strata-web:../other",ct,root));
+        File.WriteAllBytes(photo,[255,216,0,255,217]);
+        await Reject(()=>visible.ScreenshotLink(receipt,ct,root));
+        File.Delete(photo);
+        Console.WriteLine("PASS screenshot link, revoked sharing, invalid receipt and replaced image");
+    }
+    var mixed=J(new Files(new(){["测试"]=root,["missing"]=Path.Combine(root,Guid.NewGuid().ToString())}).Roots());
+    Check(mixed.GetProperty("items").GetArrayLength()==1&&mixed.GetProperty("skipped").GetInt32()==1);
     var files=new Files(new(){["测试"]=root});
     var dir=J(files.Roots()).GetProperty("items")[0].GetProperty("id").GetString()!;
     string file=Path.Combine(root,"夜视.bin");
     byte[] content=RandomNumberGenerator.GetBytes(70001);
     File.WriteAllBytes(file,content);
+    var picture=Path.Combine(root,"测试 图片.jpg");
+    File.WriteAllBytes(picture,content);
+    using(var received=new MemoryStream()){
+        var preview=new Files(new(){["test"]=root});
+        var meta=J(preview.Resolve(picture));
+        var revision=meta.GetProperty("version").GetString()!;
+        Check(preview.Reads==0 && revision.Length==64);
+        Check(J(preview.Resolve(root,null,"图片")).GetProperty("items")[0].GetProperty("version").GetString()==revision);
+        var reconnect=new Files(new(){["test"]=root});
+        Check(J(reconnect.Resolve(picture,revision)).GetProperty("size").GetInt64()==content.Length);
+        try{reconnect.Resolve(picture,"wrong");throw new Exception("stale accepted");}
+        catch(IOException e)when(e.Message=="STALE_FILE"){}
+        try{new Files(new()).Resolve(picture,revision);throw new Exception("revoked accepted");}
+        catch(UnauthorizedAccessException){}
+        Check(reconnect.Reads==0);
+        Console.WriteLine("PASS attachment metadata, list, reconnect, revision and revocation");
+        await preview.Preview(picture,(offset,data)=>{Check(offset==received.Length);received.Write(data);return Task.CompletedTask;},ct);
+        Check(received.ToArray().SequenceEqual(content));
+        await Reject(()=>preview.Preview(file,(_,_)=>Task.CompletedTask,ct));
+        await Reject(()=>preview.Preview(Path.Combine(root,"..","unshared.jpg"),(_,_)=>Task.CompletedTask,ct));
+    }
+    File.Delete(picture);
+    Console.WriteLine("PASS vision blocks, image preview chunks, unshared path and non-image denial");
     for(int i=0;i<1000;i++)File.WriteAllBytes(Path.Combine(root,$"x{i}.txt"),[]);
     string Find(string q)=>J(files.List(dir,q,0,"name",ct)).GetProperty("items")[0].GetProperty("id").GetString()!;
     string Ticket(string id)=>J(files.Prepare(id,"r")).GetProperty("ticket").GetString()!;
@@ -164,6 +282,18 @@ try{
 
 class Fragments:MemoryStream{
     public override ValueTask<int> ReadAsync(Memory<byte> b,CancellationToken ct=default)=>base.ReadAsync(b[..Math.Min(b.Length,Random.Shared.Next(1,17))],ct);
+}
+class LimitMock:HttpMessageHandler{
+    int count;
+    protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage req,CancellationToken ct){
+        if(req.Method==HttpMethod.Get)return new(HttpStatusCode.OK){Content=new StringContent("""{"data":[{"id":"test"}]}""")};
+        var json=JsonSerializer.Deserialize<JsonElement>(await req.Content!.ReadAsStringAsync(ct));
+        if(++count>2||count==2&&(json.GetProperty("strata_mcp").GetBoolean()||json.TryGetProperty("tools",out _)))throw new Exception("unsafe retry");
+        var events=count==1?new[]{"{\"strata_mcp\":{\"event\":\"limit\"}}","{\"choices\":[{\"delta\":{\"content\":\"<tool_\"}}]}","{\"choices\":[{\"delta\":{\"content\":\"call>bad\"}}]}"}:
+            new[]{"{\"choices\":[{\"delta\":{\"content\":\"最终结论\"}}]}"};
+        return new(HttpStatusCode.OK){Content=new StringContent(string.Concat(events.Select(x=>"data: "+x+"\n\n"))+
+            "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")};
+    }
 }
 class Mock:HttpMessageHandler{
     protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage req,CancellationToken ct){

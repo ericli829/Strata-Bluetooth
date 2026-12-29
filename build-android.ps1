@@ -1,3 +1,5 @@
+param([switch]$PrivacyOnly,[switch]$PlayOnly)
+if ($PrivacyOnly -and $PlayOnly) { throw 'Choose only one Android variant' }
 $ErrorActionPreference='Stop'
 Set-Location $PSScriptRoot
 $tools=Join-Path $PSScriptRoot '.tools'
@@ -53,15 +55,25 @@ foreach($package in $packages){
     'n' | & "$tools\cli24\cmdline-tools\bin\android.exe" --no-metrics "--sdk=$env:ANDROID_HOME" sdk install $package
     if($LASTEXITCODE -or !(Test-Path -LiteralPath $metadata)){throw "SDK installation failed for $package"}
 }
-& "$tools\gradle-9.6.0\bin\gradle.bat" -p rikkahub --no-daemon --no-configuration-cache --max-workers=3 --console=plain :app:assemblePlayDebug :app:testPlayDebugUnitTest --tests 'local.strata.*'
-if($LASTEXITCODE){throw 'RikkaHub build or test failed'}
-$apk=Get-ChildItem rikkahub\app\build\outputs\apk\play\debug\*.apk | Where-Object Name -Match 'arm64-v8a' | Select-Object -First 1
-if(!$apk){throw 'Missing ARM64 APK'}
 $bt="$env:ANDROID_HOME\build-tools\37.0.0"
-& "$bt\apksigner.bat" verify $apk.FullName
-if($LASTEXITCODE){throw 'APK signature verification failed'}
-$permissions=& "$bt\aapt.exe" dump permissions $apk.FullName
-if($LASTEXITCODE -or ($permissions -match 'android.permission.INTERNET') -or !($permissions -match 'android.permission.BLUETOOTH_CONNECT')){throw 'APK permission check failed'}
-New-Item -Type Directory -Force .tools\delivery | Out-Null
-Copy-Item $apk.FullName .tools\delivery\Strata-RikkaHub-arm64.apk -Force
+New-Item -ItemType Directory -Force .tools\delivery | Out-Null
+foreach ($variant in @(
+    @{Flavor='Play'; Id='local.strata.rikkahub.debug'; File='Strata-RikkaHub-arm64.apk'}
+    @{Flavor='Privacy'; Id='local.strata.rikkahub.privacy.debug'; File='Strata-RikkaHub-Privacy-arm64.apk'}
+)) {
+    if ($PrivacyOnly -and $variant.Flavor -ne 'Privacy') { continue }
+    if ($PlayOnly -and $variant.Flavor -ne 'Play') { continue }
+    $flavor=$variant.Flavor
+    & "$tools\gradle-9.6.0\bin\gradle.bat" -p rikkahub --no-daemon --no-configuration-cache --max-workers=3 --console=plain ":app:assemble$($flavor)Debug" ":app:test$($flavor)DebugUnitTest" --tests 'local.strata.*'
+    if($LASTEXITCODE){throw "$flavor build or test failed"}
+    $apk=Get-ChildItem "rikkahub\app\build\outputs\apk\$flavor\debug\*.apk" | Where-Object Name -Match 'arm64-v8a' | Select-Object -First 1
+    if(!$apk){throw "Missing $flavor ARM64 APK"}
+    & "$bt\apksigner.bat" verify $apk.FullName
+    if($LASTEXITCODE){throw 'APK signature verification failed'}
+    $permissions=& "$bt\aapt.exe" dump permissions $apk.FullName
+    if($LASTEXITCODE -or ($permissions -notcontains "package: $($variant.Id)") -or ($permissions -match 'android.permission.INTERNET') -or !($permissions -match 'android.permission.BLUETOOTH_CONNECT')){throw "$flavor package or permission check failed"}
+    Copy-Item $apk.FullName (Join-Path '.tools\delivery' $variant.File) -Force
+    & "$PSScriptRoot\publish-release.ps1" -Apk $variant.File
+    Write-Output "Verified $($variant.Id) -> $($variant.File)"
+}
 Write-Output 'RIKKAHUB BUILD, TESTS AND PERMISSIONS PASSED'

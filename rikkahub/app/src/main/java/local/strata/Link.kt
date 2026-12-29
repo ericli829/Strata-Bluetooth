@@ -54,7 +54,7 @@ class Link:Service(){
                 wire.send("hello")
                 val hello = wire.read()
                 require(hello.op=="hello")
-                withContext(Dispatchers.Main){ Client.ready(wire,hello.args.optBoolean("phoneTools")){s.close()} }
+                withContext(Dispatchers.Main){ Client.peer=addr; Client.ready(wire,hello.args.optBoolean("phoneTools"),hello.args.optBoolean("chatImages")){s.close()} }
                 while(isActive){
                     val frame=wire.read()
                     withContext(Dispatchers.Main){

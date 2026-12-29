@@ -23,10 +23,11 @@ android {
 
     defaultConfig {
         applicationId = "local.strata.rikkahub"
+        manifestPlaceholders["strataLabel"] = "Strata · RikkaHub"
         minSdk = 28
         targetSdk = 37
-        versionCode = 204
-        versionName = "3.4.1-bt2"
+        versionCode = 205
+        versionName = "3.4.1-bt3"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
@@ -98,6 +99,12 @@ android {
         }
         create("play") {
             dimension = "distribution"
+            buildConfigField("boolean", "IS_PLAY_STORE", "true")
+        }
+        create("privacy") {
+            dimension = "distribution"
+            applicationIdSuffix = ".privacy"
+            manifestPlaceholders["strataLabel"] = "Strata · 隐私版"
             buildConfigField("boolean", "IS_PLAY_STORE", "true")
         }
     }

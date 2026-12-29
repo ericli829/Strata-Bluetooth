@@ -1,0 +1,17 @@
+{
+  "name": "strata-local-tools",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@modelcontextprotocol/server-filesystem": "2.6.0",
+    "@modelcontextprotocol/server-memory": "2.2.4",
+    "@modelcontextprotocol/sdk": "1.32.3",
+    "@mozilla/readability": "0.6.0",
+    "linkedom": "0.18.15",
+    "ipaddr.js": "2.5.0",
+    "playwright-core": "1.66.1",
+    "pyodide": "0.28.3",
+    "systeminformation": "6.6.1",
+    "zod": "4.6.7"
+  }
+}

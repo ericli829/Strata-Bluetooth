@@ -39,6 +39,7 @@ internal data class ChatAttachmentPickerActions(
     val onPickVideo: () -> Unit,
     val onPickAudio: () -> Unit,
     val onPickFile: () -> Unit,
+    val onPickVivo: (() -> Unit)?,
     val onSketch: () -> Unit,
 )
 
@@ -188,6 +189,10 @@ internal fun rememberChatAttachmentPickerActions(
         onPickVideo = { videoPickerLauncher.launch("video/*") },
         onPickAudio = { audioPickerLauncher.launch("audio/*") },
         onPickFile = { filePickerLauncher.launch(arrayOf("*/*")) },
+        onPickVivo = local.strata.rememberVivoPicker(filesManager) { parts ->
+            inputState.messageContent += parts
+            onAttachmentAdded()
+        },
         onSketch = { showSketch = true },
     )
 }

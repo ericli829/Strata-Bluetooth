@@ -202,7 +202,7 @@ fun ChainOfThoughtScope.ChatMessageToolStep(
     val duration = rememberToolDuration(tool, loading)
 
     // 摘要由注册的渲染器决定; 图片输出与拒绝原因为所有工具通用
-    val hasExtraContent = renderer.hasSummary(context) || isDenied || images.isNotEmpty()
+    val hasExtraContent = (isPending && tool.toolName=="pc_request_write") || renderer.hasSummary(context) || isDenied || images.isNotEmpty()
     // 行点击固定用来打开详情，没有地方切换展开，文本样式下普通摘要就一直收起；
     // 但等待审批（要看清批准的是什么）、被拒绝（拒绝原因）、有图片输出时必须直接显示
     val alwaysShowContent = isPending || isDenied || images.isNotEmpty()
@@ -245,7 +245,7 @@ fun ChainOfThoughtScope.ChatMessageToolStep(
         },
         label = {
             Text(
-                text = mcpServer?.toolDisplayName(tool.toolName) ?: renderer.title(context),
+                text = if(tool.toolName=="pc_request_write") "电脑 · 单次新建文本文件" else mcpServer?.toolDisplayName(tool.toolName) ?: renderer.title(context),
                 style = stepLabelTextStyle,
                 color = stepLabelColor(failed = failed),
                 modifier = Modifier.shimmer(isLoading = loading),
@@ -296,7 +296,12 @@ fun ChainOfThoughtScope.ChatMessageToolStep(
         content = if (hasExtraContent) {
             {
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    renderer.Summary(context)
+                    if(tool.toolName=="pc_request_write" && isPending) {
+                        val proposed=runCatching { org.json.JSONObject(tool.input) }.getOrNull()
+                        Text("仅批准本次新建，5 分钟有效，不覆盖现有文件。",color=MaterialTheme.colorScheme.primary)
+                        Text(proposed?.optString("path").orEmpty(),style=MaterialTheme.typography.bodyMedium)
+                        Text(proposed?.optString("content").orEmpty(),style=MaterialTheme.typography.bodySmall)
+                    } else renderer.Summary(context)
                     if (images.isNotEmpty()) {
                         LazyRow(
                             horizontalArrangement = Arrangement.spacedBy(4.dp),

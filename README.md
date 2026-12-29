@@ -1,6 +1,31 @@
 # Strata 蓝牙助手 · 开发预览
 
-## 蓝牙版 3.4.1-bt2 · 需要同时更新 Bridge 和 APK
+## 固定成品目录
+
+在项目根目录打开 `Release`。双击 `Bridge.lnk` 启动最新版，普通版 APK 和 Privacy 版 APK 同目录。APK 成功构建、测试和验签后同步到这里，以时间和摘要存档至 `History`。Bridge 的版本目录彼此独立，正在使用中的旧进程不会被覆盖。
+
+- 电脑使用 `./build-bridge.ps1 -UpdateLauncher` 发布并更新已有 Strata 联动启动路径。省略开关仅更新快捷方式。
+- 安卓使用 `./build-android.ps1`，可选 `-PlayOnly` 或 `-PrivacyOnly`。
+- 首次选择已配对设备，握手成功后自动记住。断开后点「选择电脑」切换。MCP 请求默认开启，每台电脑记住自己的开关。实际工具以 Strata 的 API 授权和已加载服务为准。
+- 请求工作区外新建文本时，手机显示目标和内容，点勾只允许该文件。即使设为自动也需单独确认。浏览器图像和登录说明见 [MCP 工具](mcp/使用说明.md)。
+
+## X 登录
+
+双击 `Release/X - Login.lnk`，首次手动登录，正常关闭窗口。随后在手机中请求 X 首页截图即可。启用 automatic 后直接在后台复用独立 Edge 资料，不弹出桌面确认。详见 [登录说明](mcp/使用说明.md)。
+
+## 文件访问和看图
+
+- 聊天栏「手机文件」可选单个目录，或在 Android 11 及以上申请当前用户的所有文件访问。系统权限包含写入能力，手机工具只提供读取。切换回单目录后可到系统设置撤销所有文件权限。
+- Windows 托盘「手机 · 电脑文件」控制绑定手机可读的目录或所有固定盘。它与电脑 MCP 分开授权。MCP 偏好按电脑保存。
+- 手机用 `phone_files` 查找文件，`view_image` 经单独审批后发图给模型。电脑用 `disk__read_media_file` 看图，`pc_files` 生成可展示的引用。图片、视频、文档卡片使用工具返回的完整引用。卡片显示与模型获得图片内容各自独立。
+- 聊天栏「审批」支持手动、智能、自动和逐工具覆盖。电脑图片自动接收及手机发图供模型查看默认均需确认。视频和文档按需接收。
+- [附件与审批验收](tests/附件与审批验收.md) · [工具选择与图片测试](tests/文件工具路由与授权.md)
+
+## 蓝牙版 3.4.1-bt3 · 需要同时更新 Bridge 和 APK
+
+- 相册图片按最长边 1536 像素压缩成 JPEG，随聊天历史通过蓝牙发送到电脑模型。每次保留最近 4 张的像素，整个请求限 4 MiB。请留意旧对话里的图片也会重发。
+- 电脑本地图片以 Markdown 形式贴出，例如 `![示例](file:///E:/APPS/Strata/StrataWorkspace/example.jpg)`。路径空格写为 %20。点「加载电脑图片」后，通过 Bridge 校验共享范围并传输，校验 SHA-256 后可点图放大。预览仅支持 JPEG、PNG、WebP、GIF、BMP，最大 16 MiB、5000 万像素。断开时清理预览，保存原图仍使用「电脑文件」。
+- 聊天栏「手机文件」通过系统选择器一次授权一个文件夹，允许 phone_files 列出、搜索并经确认分段读取 1 MiB 内 UTF-8 文本。随时可取消授权。目录名和读取结果会发给电脑，取消授权不会撤回历史记录。
 
 电脑端附带可选的只读 MCP 服务 `windows/pc_tools_mcp.py`。在 Strata 当前模型的 MCP 设置中添加名为 `desktop` 的标准输入输出服务，命令填 Python 3 路径，参数依次填 `-I`、`-u` 和脚本绝对路径。重载模型并允许该模型通过 API 使用 MCP。手机连接后打开「电脑 MCP」，发送「调用 desktop__pc_clock 获取电脑时间和随机校验码」。另一个工具 `desktop__calculate` 支持两个十进制数的加减乘除。Bridge 的 connection.log 中 `mcp_event` 只表示收到事件，具体成功与否需核对工具结果。
 
@@ -14,7 +39,7 @@
 主构建入口为 `./build-android.ps1`。源码基于 [RikkaHub 3.4.1](https://github.com/rikkahub/rikkahub/tree/a8857476b431214f26e055ecfde9572fcd5d787a)，遵循 [AGPL-3.0](rikkahub/LICENSE)。保留原生会话、分支、输入框、相册附件、公式和 Markdown 组件。变更位于 rikkahub/app/src/main/java/local/strata、供应商注册、聊天页和构建配置。上游源码包的两处非运行时技能文档软链接未在 Windows 解压。
 
 - 构建使用 JDK 21、Gradle 9.6、Android SDK 37.2、NDK 29 和 CMake 3.22.1，复用已接受的 Android SDK 许可。使用 Play 调试变体避免启用自更新、手机控制和全盘管理权限。关闭 Firebase 和 web-ui 构建，合并清单排除 INTERNET。脚本执行蓝牙流测试、签名和最终权限检查，通过后复制到 .tools/delivery/Strata-RikkaHub-arm64.apk。
-- 新包 local.strata.rikkahub.debug 和旧版使用不同数据目录，不会自动导入旧消息。先断开旧客户端，再在新聊天页选择「连接电脑」。蓝牙供应商默认选择电脑返回的第一个模型。配图用附件相册选择，在正文按顺序说明图片。模型接收文字和标识，未上传图片像素。电脑文件仍在独立确认面板中。
+- 新包 local.strata.rikkahub.debug 和旧版使用不同数据目录，不会自动导入旧消息。先断开旧客户端，再在新聊天页选择「连接电脑」。蓝牙供应商默认选择电脑返回的第一个模型。电脑文件的长期共享按绑定手机保存，解除绑定时撤销。
 - Windows 操作同下。旧版测试记录不能代表新版通过，待验证真机键盘、首段延迟、双图和断线。其他上游联网服务不可用。
 
 ## 旧版启动和 Windows 配置

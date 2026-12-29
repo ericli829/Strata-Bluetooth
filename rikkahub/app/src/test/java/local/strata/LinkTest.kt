@@ -14,6 +14,11 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class LinkTest {
+    @Test fun phoneScopeRejectsAbsoluteAndParentPaths() {
+        assertEquals(listOf("文档","readme.txt"), relativeParts("文档/readme.txt"))
+        for(path in listOf("/etc","../a","a/../b","a\\b","a//b"))
+            assertTrue(runCatching { relativeParts(path) }.isFailure)
+    }
     @Test fun toolRoundTripKeepsCallIdAndOrder() {
         val history = JSONArray()
         StrataProvider.appendAssistant(history, UIMessage(role = MessageRole.ASSISTANT, parts = listOf(

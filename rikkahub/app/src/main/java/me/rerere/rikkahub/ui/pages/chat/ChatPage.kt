@@ -461,7 +461,8 @@ private fun ChatPageContent(
             containerColor = Color.Transparent,
         ) { innerPadding ->
             androidx.compose.runtime.CompositionLocalProvider(
-                local.strata.LocalPictures provides local.strata.StrataProvider.pictures(conversation.currentMessages)
+                local.strata.LocalPictures provides local.strata.StrataProvider.pictures(conversation.currentMessages),
+                local.strata.LocalDocuments provides local.strata.StrataProvider.documents(conversation.currentMessages)
             ) {
                 ChatList(
                     innerPadding = innerPadding,
@@ -625,6 +626,7 @@ private fun ChatFilesPickerSheet(
             onPickVideo = attachmentPickerActions.onPickVideo,
             onPickAudio = attachmentPickerActions.onPickAudio,
             onPickFile = attachmentPickerActions.onPickFile,
+            onPickVivo = attachmentPickerActions.onPickVivo,
             onSketch = attachmentPickerActions.onSketch,
             onStartVoiceMode = if (
                 setting.getSelectedASRProvider()?.supportsServerVadVoiceMode == true &&

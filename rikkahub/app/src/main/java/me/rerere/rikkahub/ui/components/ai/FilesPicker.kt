@@ -121,6 +121,7 @@ internal fun FilesPicker(
     onPickVideo: () -> Unit,
     onPickAudio: () -> Unit,
     onPickFile: () -> Unit,
+    onPickVivo: (() -> Unit)?,
     onSketch: () -> Unit,
     onStartVoiceMode: (() -> Unit)? = null,
 ) {
@@ -209,6 +210,7 @@ internal fun FilesPicker(
                             add(AttachmentAction(HugeIcons.MusicNote03, R.string.audio, onPickAudio))
                         }
                         add(AttachmentAction(HugeIcons.Files02, R.string.upload_file, onPickFile))
+                        onPickVivo?.let { add(AttachmentAction(HugeIcons.Files02, R.string.vivo_files, it)) }
                         onStartVoiceMode?.let { start ->
                             add(AttachmentAction(HugeIcons.Voice, R.string.chat_page_voice_title, start))
                         }

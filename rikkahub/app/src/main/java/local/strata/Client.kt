@@ -7,13 +7,27 @@ import kotlinx.coroutines.flow.flow
 import org.json.JSONObject
 import java.util.concurrent.Executors
 
+internal fun shouldRequestMcp(supported:Boolean,saved:Boolean?)=supported && (saved ?: true)
+
 object Client {
     lateinit var app: Context
     var status by mutableStateOf("连接电脑")
     var info by mutableStateOf("")
     var model by mutableStateOf("")
     var mcp by mutableStateOf(false)
+        private set
+    var writeRequests by mutableStateOf(false)
+    fun saveMcpPreference(enabled:Boolean) {
+        if(!connected || !toolsSupported || peer.isBlank())return
+        app.getSharedPreferences("strata-peers",0).edit().putBoolean("mcp:$peer",enabled).apply()
+        mcp=enabled
+    }
     var toolsSupported by mutableStateOf(false)
+    var chatImages by mutableStateOf(false)
+    var peer by mutableStateOf("")
+    var canRequestAccess by mutableStateOf(false)
+    var pcFullRead by mutableStateOf(false)
+    var roots by mutableStateOf<List<String>?>(null)
     var connected by mutableStateOf(false)
     private var wire: Wire? = null
     private var close: () -> Unit = {}
@@ -29,19 +43,34 @@ object Client {
     fun send(op: String, r: String = id(), args: JSONObject = JSONObject()) =
         submit { it.send(op, r, args) }
 
-    @Synchronized fun ready(w: Wire, supportsTools: Boolean = true, stop: () -> Unit) {
+    @Synchronized fun ready(w: Wire, supportsTools: Boolean = true, images: Boolean = false, stop: () -> Unit) {
+        chatImages = images
         wire = w
         close = stop
         toolsSupported = supportsTools
+        if(peer.isNotBlank()){
+            val prefs=app.getSharedPreferences("strata-peers",0)
+            prefs.edit().putString("default",peer).apply()
+            mcp=shouldRequestMcp(supportsTools,if(prefs.contains("mcp:$peer")) prefs.getBoolean("mcp:$peer",true) else null)
+        }
         connected = true
         status = "蓝牙已连接"
         info = "查询模型中"
         send("models.list")
     }
     @Synchronized fun lost() {
+        PhoneVision.clear()
+        Attachments.disconnect()
+        roots=null
+        canRequestAccess=false
+        writeRequests=false
+        pcFullRead=false
+        peer=""
         wire = null
         mcp = false
         toolsSupported = false
+        chatImages = false
+        PcImages.clear()
         connected = false
         model = ""
         status = "蓝牙断开"
@@ -87,9 +116,16 @@ object Client {
     }
 
     suspend fun receive(f: Frame) {
+        if (Attachments.accept(f)) return
+        if (PcImages.accept(f)) return
         val error = if (f.op == "error") errorText(f.args.optString("code")) else null
         if (error != null) info = error
+        if (f.args.optBoolean("accessRequested")) info="已发送请求，请在电脑托盘确认并重新连接"
+        if(f.args.has("fullRead"))pcFullRead=f.args.optBoolean("fullRead")
         if (f.args.has("models")) {
+            writeRequests=f.args.optBoolean("writeRequests")
+            canRequestAccess=f.args.optBoolean("canRequestAccess")
+            roots=f.args.optJSONArray("attachmentRoots")?.let { a-> List(a.length()){ a.getString(it) } }
             model = f.args.getJSONArray("models").optString(0)
             info = if (model.isEmpty()) "未加载模型" else ""
         }

@@ -15,7 +15,6 @@ import androidx.core.net.toUri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.CompletableDeferred
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.SharedFlow
@@ -27,7 +26,6 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import me.rerere.ai.provider.Model
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
@@ -175,24 +173,10 @@ class ChatVM(
         viewModelScope.launch {
             if (draftRestored.await()) return@launch
             if (files.isNotEmpty()) {
-                inputState.messageContent = withContext(Dispatchers.IO) { createIncomingParts(files) }
+                val parts = local.strata.importAttachments(context, filesManager, files)
+                inputState.messageContent += parts
             }
             if (!text.isNullOrEmpty()) inputState.setMessageText(text)
-        }
-    }
-
-    private fun createIncomingParts(files: List<Uri>): List<UIMessagePart> {
-        val localFiles = filesManager.createChatFilesByContents(files)
-        val contentTypes = files.mapNotNull { file -> filesManager.getFileMimeType(file) }
-        return buildList {
-            localFiles.forEachIndexed { index, file ->
-                val type = contentTypes.getOrNull(index)
-                when {
-                    type?.startsWith("image/") == true -> add(UIMessagePart.Image(url = file.toString()))
-                    type?.startsWith("video/") == true -> add(UIMessagePart.Video(url = file.toString()))
-                    type?.startsWith("audio/") == true -> add(UIMessagePart.Audio(url = file.toString()))
-                }
-            }
         }
     }
 

@@ -24,7 +24,7 @@ object DocumentAsPromptTransformer : InputMessageTransformer {
                         val documents = filterIsInstance<UIMessagePart.Document>()
                         if (documents.isNotEmpty()) {
                             documents.forEach { document ->
-                                val content = readDocumentContent(document)
+                                val content = readDocumentContent(ctx, document)
                                 val path = resolveWorkspacePath(document)
                                 val pathAttr = path?.let { " path=\"$it\"" } ?: ""
                                 val prompt = """
@@ -67,7 +67,26 @@ object DocumentAsPromptTransformer : InputMessageTransformer {
         return "/upload/${file.name}"
     }
 
-    private fun readDocumentContent(document: UIMessagePart.Document): String {
+    private fun readDocumentContent(ctx: TransformerContext, document: UIMessagePart.Document): String {
+        val uri = document.url.toUri()
+        if (uri.scheme == "content" && ctx.context.packageName.startsWith("local.strata.rikkahub.privacy.")) {
+            if (local.strata.selectedId(document.url) == null) return "[附件临时授权已过期，请重新选择]"
+            return try {
+                ctx.context.contentResolver.openFileDescriptor(uri, "r")!!.use { descriptor ->
+                    // Borrow the provider's descriptor for file-based parsers. Never copy into uploads.
+                    val source = File("/proc/self/fd/" + descriptor.fd)
+                    when (document.mime) {
+                        "application/pdf" -> parsePdfAsText(source)
+                        "application/vnd.openxmlformats-officedocument.wordprocessingml.document" -> parseDocxAsText(source)
+                        "application/vnd.openxmlformats-officedocument.presentationml.presentation" -> parsePptxAsText(source)
+                        "application/epub+zip" -> parseEpubAsText(source)
+                        else -> java.io.FileInputStream(descriptor.fileDescriptor).bufferedReader().use { it.readText() }
+                    }
+                }
+            } catch (_: Exception) {
+                "[无法读取临时附件，请重新选择或改用文本格式]"
+            }
+        }
         val file = runCatching { document.url.toUri().toFile() }.getOrNull()
             ?: return "[ERROR, invalid file uri: ${document.fileName}]"
         if (!file.exists() || !file.isFile) {

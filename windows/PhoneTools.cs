@@ -5,10 +5,17 @@ sealed class PhoneTools
 {
     static readonly HashSet<string> Allowed=[
         "get_time_info","ask_user","chart_display","eval_javascript","clipboard_tool",
-        "text_to_speech","get_screen_time","calendar_query","calendar_create"];
+        "text_to_speech","get_screen_time","calendar_query","calendar_create","phone_files","pc_files","pc_request_write"];
     public readonly List<object> Definitions=[];
     readonly HashSet<string> names=[];
+    public bool CanReferencePcFiles=>names.Contains("pc_files");
+    public void OmitMetadataLookup()=>Omit("pc_files");
+    public void Omit(string name){
+        if(names.Remove(name))
+            Definitions.RemoveAll(d=>JsonSerializer.SerializeToElement(d).GetProperty("function").GetProperty("name").GetString()==name);
+    }
     readonly SortedDictionary<int,Call> calls=[];
+    public bool Pending=>calls.Count>0;
     public bool Truncated;
     sealed class Call {public string Id="",Name="",Args="";}
     static string Field(JsonElement e,string key)=>e.TryGetProperty(key,out var v)?v.GetString()??"":"";
@@ -28,7 +35,31 @@ sealed class PhoneTools
         var output=new List<object>();
         foreach(var m in history.EnumerateArray()){
             var role=Field(m,"role");
+            if(role=="user" && m.TryGetProperty("content",out var parts) && parts.ValueKind==JsonValueKind.Array){
+                if(pending.Count!=0)throw new InvalidDataException();
+                var blocks=new List<object>();
+                foreach(var part in parts.EnumerateArray()){
+                    var type=Field(part,"type");
+                    if(type=="text"){blocks.Add(new{type,text=Field(part,"text")});continue;}
+                    if(type!="image_url")throw new InvalidDataException();
+                    var url=Field(part.GetProperty("image_url"),"url");
+                    const string prefix="data:image/jpeg;base64,";
+                    if(!url.StartsWith(prefix,StringComparison.Ordinal)||url.Length>1000000)throw new InvalidDataException();
+                    var bytes=Convert.FromBase64String(url[prefix.Length..]);
+                    if(bytes.Length<4||bytes[0]!=255||bytes[1]!=216||bytes[^2]!=255||bytes[^1]!=217)
+                        throw new InvalidDataException();
+                    blocks.Add(new{type,image_url=new{url}});
+                }
+                if(blocks.Count==0)throw new InvalidDataException();
+                output.Add(new{role,content=blocks});
+                continue;
+            }
             var content=Field(m,"content");
+            if(role=="assistant" && content.Contains("[电脑 MCP 已达到本次调用轮数上限")){
+                var tag=content.IndexOf("<tool_call",StringComparison.OrdinalIgnoreCase);
+                content=content[..(tag>=0?tag:content.IndexOf("[电脑 MCP 已达到本次调用轮数上限",StringComparison.Ordinal))].TrimEnd();
+                if(content.Length==0)content="上轮工具查询未完成。";
+            }
             if(role=="tool"){
                 var tool_call_id=Field(m,"tool_call_id");
                 if(!pending.Remove(tool_call_id))throw new InvalidDataException();

@@ -255,10 +255,14 @@ class RouteActivity : ComponentActivity() {
                 openNewMediaCreation(backStack)
                 null
             }
-            Intent.ACTION_SEND -> Screen.ShareHandler(
-                text = intent.getStringExtra(Intent.EXTRA_TEXT).orEmpty(),
-                streamUri = intent.getStringExtra(Intent.EXTRA_STREAM),
-            )
+            Intent.ACTION_SEND, Intent.ACTION_SEND_MULTIPLE -> {
+                val streams = local.strata.attachmentUris(this, intent)
+                val text = intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString().orEmpty()
+                if (streams.isEmpty() && (text.isBlank() || intent.hasExtra(Intent.EXTRA_STREAM))) {
+                    android.widget.Toast.makeText(this, "未收到可读文件，请从同一空间的文件管理重新分享", android.widget.Toast.LENGTH_LONG).show()
+                    null
+                } else Screen.ShareHandler(text, streams.map { it.toString() })
+            }
             Intent.ACTION_PROCESS_TEXT -> Screen.ShareHandler(
                 text = intent.getCharSequenceExtra(Intent.EXTRA_PROCESS_TEXT)?.toString().orEmpty(),
             )
@@ -432,7 +436,7 @@ class RouteActivity : ComponentActivity() {
                             entry<Screen.ShareHandler> { key ->
                                 ShareHandlerPage(
                                     text = key.text,
-                                    image = key.streamUri
+                                    streams = key.streams
                                 )
                             }
 
@@ -747,7 +751,7 @@ sealed interface Screen : NavKey {
     ) : Screen
 
     @Serializable
-    data class ShareHandler(val text: String, val streamUri: String? = null) : Screen
+    data class ShareHandler(val text: String, val streams: List<String> = emptyList()) : Screen
 
     @Serializable
     data object History : Screen
