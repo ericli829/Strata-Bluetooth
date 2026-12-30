@@ -33,6 +33,37 @@ class LinkTest {
         assertEquals("after", history.getJSONObject(2).getString("content"))
     }
 
+    @Test fun resumeConsumesOnlyMissingFrames() = runBlocking {
+        val first=ByteArrayOutputStream()
+        val second=ByteArrayOutputStream()
+        Client.ready(Wire(InputStream.nullInputStream(),first),resume=true){}
+        try {
+            Client.receive(Frame("done","models",JSONObject("""{"models":["test"]}"""),byteArrayOf()))
+            val result=StringBuilder()
+            val collector=launch(start=CoroutineStart.UNDISPATCHED){
+                Client.stream("test".toByteArray()).collect{result.append(it.data.decodeToString())}
+            }
+            withTimeout(3000){while(!first.toString("UTF-8").contains("chat.commit")) delay(10)}
+            val reader=Wire(ByteArrayInputStream(first.toByteArray()),ByteArrayOutputStream())
+            reader.read()
+            val request=reader.read().request
+            suspend fun push(op:String,text:String="")=Client.receive(Frame(op,request,JSONObject(),text.encodeToByteArray()))
+            push("chat.accepted")
+            push("chat.delta","前")
+            Client.lost(reconnecting=true)
+            assertTrue(collector.isActive)
+            Client.ready(Wire(InputStream.nullInputStream(),second),resume=true){}
+            push("chat.delta","后")
+            push("done")
+            withTimeout(3000){collector.join();while(!second.toString("UTF-8").contains("chat.received"))delay(10)}
+            assertEquals("前后",result.toString())
+            val sent=second.toString("UTF-8")
+            assertTrue(sent.contains("chat.resume") && sent.contains("\"next\":2"))
+            assertTrue(sent.contains("\"count\":4") && !sent.contains("chat.commit"))
+            assertTrue(Client.delivery.contains("已收全"))
+        } finally { Client.lost() }
+    }
+
     @Test fun deltaArrivesBeforeDoneAndCancellationTargetsRequest() = runBlocking {
         val sent = ByteArrayOutputStream()
         val wire = Wire(InputStream.nullInputStream(),sent)

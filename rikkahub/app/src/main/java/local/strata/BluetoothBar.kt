@@ -97,6 +97,15 @@ fun BluetoothBar(hasImages: Boolean) {
             }) { Text(if (Downloads.active.isEmpty()) "电脑文件" else "下载中") }
         }
     }
+    if(Client.delivery.isNotBlank()){
+        var showReceipts by remember { mutableStateOf(false) }
+        TextButton(onClick={showReceipts=true}){Text("消息 "+Client.delivery)}
+        if(showReceipts)AlertDialog(onDismissRequest={showReceipts=false},title={Text("蓝牙消息回执")},
+            text={val history=Client.history()
+                androidx.compose.foundation.lazy.LazyColumn{
+                items(history.size){i->Text(history[i])}
+            }},confirmButton={TextButton(onClick={showReceipts=false}){Text("关闭")}})
+    }
     if (Client.info.isNotBlank()) Text(Client.info, style = MaterialTheme.typography.labelMedium)
     if (hasImages) Text("图片将压缩后通过蓝牙发送给电脑模型，每轮最多 4 张", style = MaterialTheme.typography.labelMedium)
 }

@@ -1,7 +1,7 @@
 using System.Text;
 using System.Collections.Concurrent;
 
-class Session(Wire wire,Strata api,Files files,Action<string>? stage=null)
+class Session(Wire wire,Strata api,Files files,Action<string>? stage=null,Deliveries? deliveries=null)
 {
     readonly ConcurrentDictionary<string,CancellationTokenSource> jobs=new();
     readonly HashSet<string> seen=[];
@@ -9,6 +9,7 @@ class Session(Wire wire,Strata api,Files files,Action<string>? stage=null)
     string? assembling;
     int part;
     int chatting,downloading;
+    bool resumable;
     int accessRequested;
     readonly WriteRequests writes=new();
     readonly ConcurrentDictionary<string,(long offset,TaskCompletionSource ack)> pending=new();
@@ -19,16 +20,21 @@ class Session(Wire wire,Strata api,Files files,Action<string>? stage=null)
         try{
             while(true){
                 using var idle=CancellationTokenSource.CreateLinkedTokenSource(token);
-                idle.CancelAfter(50000);
+                idle.CancelAfter(150000);
                 var f=await wire.Read(idle.Token);
                 string r=f.request;
                 if((seen.Count==0)!=(f.op=="hello")||seen.Count>100000)throw new InvalidDataException();
                 if(seen.Count==1)stage?.Invoke("ready");
+                if(f.op=="chat.received" && resumable){
+                    deliveries!.Confirm(r,f.args.GetProperty("count").GetInt32());
+                    continue;
+                }
                 if(f.op=="ack"){
                     if(pending.TryGetValue(r,out var a)&&a.offset==f.args.GetProperty("offset").GetInt64())a.ack.TrySetResult();
                     continue;
                 }
                 if(f.op=="cancel"){
+                    if(resumable)deliveries!.Cancel(r);
                     if(jobs.TryGetValue(r,out var job)){
                         lock(job)if(jobs.ContainsKey(r))job.Cancel();
                     }
@@ -47,7 +53,8 @@ class Session(Wire wire,Strata api,Files files,Action<string>? stage=null)
                     parts.SetLength(0);assembling=null;
                 }else if(!seen.Add(r)||f.seq!=0)throw new InvalidDataException();
                 if(f.op is "ping" or "hello" or "echo"){
-                    await wire.Send(f.op=="ping"?"pong":f.op,r,0,new{maxBlock=32768,phoneTools=true,chatImages=true},f.body,token);
+                    if(f.op=="hello")resumable=deliveries!=null && f.args.TryGetProperty("resume",out var cap) && cap.ValueKind==System.Text.Json.JsonValueKind.True;
+                    await wire.Send(f.op=="ping"?"pong":f.op,r,0,new{maxBlock=32768,phoneTools=true,chatImages=true,resume=resumable},f.body,token);
                     if(f.op=="hello")stage?.Invoke("hello_sent");
                     continue;
                 }
@@ -67,13 +74,25 @@ class Session(Wire wire,Strata api,Files files,Action<string>? stage=null)
             await Task.WhenAll(workers);
         }
     }
-    async Task Process(Frame f,CancellationToken ct,CancellationToken link){
+    async Task Generate(Frame f,Deliveries.Turn turn){
+        using var retained=api.Retain();
+        try{await Process(f,turn.Token,turn.Token,turn);}
+        catch{await turn.Append("error",new{code="UPSTREAM_UNAVAILABLE"},[]);}
+    }
+    async Task Process(Frame f,CancellationToken ct,CancellationToken link,Deliveries.Turn? buffer=null){
         int seq=0;
-        Task Send(string op,object args,byte[]? data=null)=>wire.Send(op,f.request,seq++,args,data??[],link);
+        Task Send(string op,object args,byte[]? data=null)=>buffer!=null?buffer.Append(op,args,data??[]):wire.Send(op,f.request,seq++,args,data??[],link);
         object result=new{};
         try{
             var a=f.args;
             string Arg(string k)=>a.GetProperty(k).GetString()!;
+            if(resumable && buffer==null && f.op is "chat.start" or "chat.resume"){
+                var fresh=f.op=="chat.start";
+                var turn=fresh?deliveries!.Start(f.request):deliveries!.Resume(f.request);
+                if(fresh)_=Generate(f,turn);
+                await turn.Forward(fresh?0:a.GetProperty("next").GetInt32(),Send,ct);
+                return;
+            }
             switch(f.op){
                 case "file.approveText":
                     result=writes.Confirm(Arg("proposal"),Arg("path"),Arg("sha256"),ct);
@@ -130,6 +149,7 @@ class Session(Wire wire,Strata api,Files files,Action<string>? stage=null)
         }catch(Exception e){
             var code=ct.IsCancellationRequested?"CANCELLED":e switch{
                 TimeoutException=>"LINK_LOST",
+                IOException{Message:"RESUME_MISSING" or "TURN_BUSY" or "OUTPUT_LIMIT"}=>e.Message,
                 IOException{Message:"EXPIRED" or "STALE_FILE" or "ALREADY_EXISTS"}=>e.Message,
                 InvalidOperationException{Message:"AUTH_FAILED"}=>"AUTH_FAILED",
                 HttpRequestException or InvalidOperationException=>"UPSTREAM_UNAVAILABLE",

@@ -8,6 +8,7 @@ static class LinkTests
     // A deterministic upstream that stalls after one SSE delta until cancelled.
     sealed class Upstream : HttpMessageHandler
     {
+        public readonly TaskCompletionSource Release=new(TaskCreationOptions.RunContinuationsAsynchronously);
         public int Posts;
         public int Mode;
         public readonly TaskCompletionSource Stopped = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -17,6 +18,7 @@ static class LinkTests
             if(request.Method==HttpMethod.Get)
                 return new(HttpStatusCode.OK){Content=new StringContent("""{"data":[{"id":"test"}]}""")};
             Posts++;
+            if(Mode==3)return new(HttpStatusCode.OK){Content=new StreamContent(new SplitStream(Release.Task))};
             var body=await request.Content!.ReadAsStringAsync(ct);
             if(body.Contains("private.bin")||!body.Contains("question"))throw new InvalidDataException();
             return new(HttpStatusCode.OK){Content=new StreamContent(new Pending(Stopped))};
@@ -31,9 +33,61 @@ static class LinkTests
         protected override void Dispose(bool disposing){stopped.TrySetResult();base.Dispose(disposing);}
     }
     static void Assert(bool b){if(!b)throw new InvalidDataException("Unexpected protocol result");}
+    static async Task ResumeTest(CancellationToken ct){
+        var events=new System.Collections.Concurrent.ConcurrentQueue<string>();
+        var store=new Deliveries(events.Enqueue);
+        var mock=new Upstream{Mode=3};
+        using var api=new Strata(18500,"",_=>{},mock);
+        await api.Models(ct);
+        async Task Connect(bool reconnect){
+            var name=Guid.NewGuid().ToString("N");
+            using var server=new NamedPipeServerStream(name,PipeDirection.InOut,1,PipeTransmissionMode.Byte,PipeOptions.Asynchronous|PipeOptions.CurrentUserOnly);
+            using var phone=new NamedPipeClientStream(".",name,PipeDirection.InOut,PipeOptions.Asynchronous);
+            var wait=server.WaitForConnectionAsync(ct);
+            await phone.ConnectAsync(ct);await wait;
+            var wire=new Wire(phone,phone);
+            var session=new Session(new Wire(server,server),api,new Files(new()),null,store).Run(ct);
+            await wire.Send("hello","h",0,new{resume=true},[],ct);
+            Assert((await wire.Read(ct)).args.GetProperty("resume").GetBoolean());
+            if(!reconnect){
+                await wire.Send("chat.start","turn1",0,new{},"""{"model":"test","messages":[{"role":"user","content":"question"}]}"""u8.ToArray(),ct);
+                Assert((await wire.Read(ct)).op=="chat.accepted");
+                Assert(Encoding.UTF8.GetString((await wire.Read(ct)).body)=="one");
+            }else{
+                await wire.Send("chat.resume","turn1",0,new{next=2},[],ct);
+                var tail=await wire.Read(ct);
+                Assert(tail.seq==0 && Encoding.UTF8.GetString(tail.body)=="two");
+                Assert((await wire.Read(ct)).op=="done");
+                await wire.Send("chat.received","turn1",0,new{count=4},[],ct);
+                await wire.Send("chat.resume","unknown",0,new{next=0},[],ct);
+                Assert((await wire.Read(ct)).args.GetProperty("code").GetString()=="RESUME_MISSING");
+            }
+            phone.Dispose();
+            try{await session;}catch(IOException){}
+        }
+        await Connect(false);
+        Assert(!events.Any(x=>x.Contains("手机已接收")));
+        mock.Release.TrySetResult();
+        await Connect(true);
+        Assert(mock.Posts==1 && events.Any(x=>x.Contains("手机已接收")));
+        try{store.Resume("turn1");throw new Exception("Replay retained");}catch(IOException){}
+        Console.WriteLine("PASS disconnect during generation, resume tail, one POST, final receipt, missing cache");
+    }
+    sealed class SplitStream(Task release):MemoryStream {
+        int step;
+        public override async ValueTask<int> ReadAsync(Memory<byte> data,CancellationToken token=default){
+            if(step==1)await release.WaitAsync(token);
+            if(step>=2)return 0;
+            string text=step++==0?"one":"two";
+            var s="data: "+System.Text.Json.JsonSerializer.Serialize(new{choices=new[]{new{delta=new{content=text}}}})+"\n\n";
+            if(step==2)s+="data: [DONE]\n\n";
+            return Encoding.UTF8.GetBytes(s,data.Span);
+        }
+    }
     public static async Task Run(string root){
         using var timeout=new CancellationTokenSource(TimeSpan.FromSeconds(8));
         var ct=timeout.Token;
+        await ResumeTest(ct);
         var name=Guid.NewGuid().ToString("N");
         using var server=new NamedPipeServerStream(name,PipeDirection.InOut,1,PipeTransmissionMode.Byte,PipeOptions.Asynchronous|PipeOptions.CurrentUserOnly);
         using var phone=new NamedPipeClientStream(".",name,PipeDirection.InOut,PipeOptions.Asynchronous);

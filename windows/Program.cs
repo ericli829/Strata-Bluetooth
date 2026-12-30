@@ -12,6 +12,9 @@ class Tray : ApplicationContext
     readonly NotifyIcon icon=new(){Icon=SystemIcons.Application,Visible=true,Text="Strata 蓝牙"};
     readonly Control ui=new();
     readonly ToolStripMenuItem state=new("正在注册服务");
+    readonly ToolStripMenuItem delivery=new("暂无消息回执");
+    readonly Deliveries deliveries;
+    readonly System.Windows.Forms.Timer expiry=new(){Interval=60000};
     readonly ToolStripMenuItem model=new("模型未查询");
     readonly StreamSocketListener listener=new();
     RfcommServiceProvider? provider;
@@ -116,6 +119,13 @@ class Tray : ApplicationContext
         menu.Items.Add(folders);
         menu.Items.Add(state);
         menu.Items.Add(model);
+        menu.Items.Add(delivery);
+        deliveries=new(text=>{
+            TraceStage("delivery "+text);
+            if(!ui.IsDisposed)ui.BeginInvoke(()=>delivery.Text="消息 "+text);
+        });
+        expiry.Tick+=(_,_)=>deliveries.Expire();
+        expiry.Start();
         menu.Items.Add("检查 Strata 连接",null,async (_,_)=>{
             model.Text="正在查询本机模型…";
             try{
@@ -165,7 +175,7 @@ class Tray : ApplicationContext
             roots.Clear();
             while(folders.DropDownItems.Count>fixedItems.Count+1)
                 folders.DropDownItems.RemoveAt(folders.DropDownItems.Count-1);
-            settings.DeleteValue("Device",false);active?.Cancel();
+            deliveries.Clear();settings.DeleteValue("Device",false);active?.Cancel();
         });
         menu.Items.Add("退出",null,(_,_)=>{active?.Cancel();provider?.StopAdvertising();listener.Dispose();icon.Dispose();ExitThread();});
         ui.BeginInvoke(Start);
@@ -256,7 +266,7 @@ class Tray : ApplicationContext
                 ui.BeginInvoke(()=>{
                     if(active==stop)state.Text=stage=="ready"?"已连接 "+peer:"握手已回复，等待手机确认";
                 });
-            });
+            },deliveries);
             await Task.Run(()=>session.Run(stop.Token));
         }catch(Exception e){TraceStage(stop.IsCancellationRequested?"local_close":$"closed {e.GetType().Name} {e.HResult:X}");}
         finally{stop.Cancel();active=null;peer=null;state.Text="等待已配对手机";model.Text="模型未查询";}

@@ -8,7 +8,9 @@ class Strata(int port,string key,Action<string> status,HttpMessageHandler? mock=
     readonly HttpClient http=new(mock??new HttpClientHandler{UseProxy=false,AllowAutoRedirect=false,UseCookies=false}){
         Timeout=TimeSpan.FromMinutes(5)};
     string[] models=[];
-    public void Dispose()=>http.Dispose();
+    int references=1;
+    public Strata Retain(){Interlocked.Increment(ref references);return this;}
+    public void Dispose(){if(Interlocked.Decrement(ref references)==0)http.Dispose();}
     async Task<HttpResponseMessage> Call(HttpRequestMessage req,CancellationToken ct){
         int target=resolve?.Invoke()??port;
         if(target is <1 or >65535)throw new HttpRequestException();
