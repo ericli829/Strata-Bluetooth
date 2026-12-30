@@ -8,6 +8,15 @@ import java.io.ByteArrayOutputStream
 import kotlinx.coroutines.runBlocking
 
 class AttachmentTests {
+    @Test fun mcpDefaultsAndExplicitOverrides(){
+        assertTrue(shouldRequestMcp(true,null))
+        assertFalse(shouldRequestMcp(true,false))
+        assertTrue(shouldRequestMcp(true,true))
+        assertFalse(shouldRequestMcp(false,true))
+    }
+    @Test fun newTextRequiresExplicitApprovalEvenInAutoMode(){
+        Approval.entries.forEach { assertTrue(askBefore(it,"pc_request_write",null)) }
+    }
     @Test fun volumeAccessAndImageApproval(){
         assertEquals(listOf("DCIM","Camera"),safeStorageParts("DCIM/Camera"))
         assertEquals(listOf("Android","media"),safeStorageParts("Android/media"))

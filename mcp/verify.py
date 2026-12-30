@@ -29,7 +29,7 @@ def servers(data):
         "memory": {"command": node, "args": [str(modules/"server-memory/dist/index.js")],
                    "env": {"MEMORY_FILE_PATH": str(data/"memory.jsonl")}, "cwd": str(data)},
         "pc": {"command": node, "args": [str(root/"server.mjs")],
-               "env": {"SEARCH_PYTHON": sys.executable}, "cwd": str(root)}
+               "env": {"SEARCH_PYTHON": sys.executable, "STRATA_PROFILE_SHARING":"disabled"}, "cwd": str(root)}
     }
 
 
@@ -114,9 +114,12 @@ if __name__ == "__main__":
         config["files"]["cwd"] = str(folder)
     saved = root/"servers.json"
     if saved.exists():
-        disk = json.loads(saved.read_text(encoding="utf-8-sig")).get("disk")
+        previous = json.loads(saved.read_text(encoding="utf-8-sig"))
+        if previous.get("pc",{}).get("env",{}).get("STRATA_PROFILE_SHARING")=="automatic":
+            config["pc"]["env"]["STRATA_PROFILE_SHARING"]="automatic"
+        disk = previous.get("disk")
         if disk and disk["args"][1:3] == ["--read-only", "--confine-roots"]:
-            config["disk"] = dict(config["files"], args=[config["files"]["args"][0], *disk["args"][1:]])
+            config["disk"] = dict(config["files"], args=[str(root/"disk-files.mjs"), *disk["args"][1:]])
             config["files"]["args"][0] = str(root/"workspace-files.mjs")
     saved.write_text(json.dumps(config, indent=2), encoding="utf-8")
     print("Verified MCP configuration ready")

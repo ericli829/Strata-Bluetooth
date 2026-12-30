@@ -15,7 +15,7 @@ val LocalPictures = staticCompositionLocalOf<Map<String, String>> { emptyMap() }
 
 object StrataProvider : Provider<ProviderSetting.OpenAI> {
     val allowed = setOf("get_time_info","ask_user","chart_display","eval_javascript","clipboard_tool",
-        "text_to_speech","get_screen_time","calendar_query","calendar_create","phone_files","pc_files")
+        "text_to_speech","get_screen_time","calendar_query","calendar_create","phone_files","pc_files","pc_request_write")
     val providerId = Uuid.parse("bcca0ff8-a0ef-48fd-b4fb-e74cbe712071")
     val model = Model(
         id = Uuid.parse("b7055fb4-39f9-4042-a88a-0d80ed76cf08"),
@@ -72,7 +72,7 @@ object StrataProvider : Provider<ProviderSetting.OpenAI> {
         val refs = pictures(messages)
         val history = JSONArray()
         val docs=documents(messages)
-        val enabled = params.tools.filter { it.name in allowed && Client.toolsSupported }
+        val enabled = params.tools.filter { it.name in allowed && Client.toolsSupported && (it.name!="pc_request_write" || Client.writeRequests && Client.mcp) }
         history.put(JSONObject().put("role","system").put("content",environment(enabled.map{it.name})))
         val userMessages = messages.filter { it.role == MessageRole.USER }
         val currentCount = userMessages.lastOrNull()?.parts?.count { it is UIMessagePart.Image } ?: 0
@@ -198,8 +198,9 @@ object StrataProvider : Provider<ProviderSetting.OpenAI> {
             val assistant = JSONObject().put("role","assistant").put("content",content.toString())
             if (pending.isNotEmpty()) assistant.put("tool_calls",JSONArray().apply {
                 pending.forEach { t ->
+                    val arguments=if(t.toolName=="pc_request_write") JSONObject(t.input).apply { remove("proposal") }.toString() else t.input.ifBlank { "{}" }
                     put(JSONObject().put("id",t.toolCallId).put("type","function").put("function",
-                        JSONObject().put("name",t.toolName).put("arguments",t.input.ifBlank { "{}" })))
+                        JSONObject().put("name",t.toolName).put("arguments",arguments)))
                 }
             })
             history.put(assistant)

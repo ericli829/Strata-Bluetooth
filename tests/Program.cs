@@ -170,6 +170,50 @@ using(var limitedApi=new Strata(18500,"",_=>{},new LimitMock())){
 
 string root=Directory.CreateTempSubdirectory().FullName;
 try{
+    var privateStore=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"StrataBluetooth","EdgeProfiles");
+    Check(Files.Protected(privateStore)&&Files.Protected(Path.Combine(privateStore,"x.com","test")));
+    Check(!Files.Protected(privateStore+"-unrelated"));
+    Console.WriteLine("PASS private browser directory excluded from Bridge");
+    {
+        var requests=new WriteRequests();
+        string target=Path.Combine(root,"说明.txt");
+        string body="单次批准";
+        string hash=Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(body)));
+        string Propose(string path){
+            var message=requests.Offer(JsonSerializer.SerializeToUtf8Bytes(new{id="pending",name="pc_request_write",
+                input=JsonSerializer.Serialize(new{path,content=body})}));
+            var input=JsonSerializer.Deserialize<JsonElement>(message).GetProperty("input").GetString();
+            return JsonSerializer.Deserialize<JsonElement>(input!).GetProperty("proposal").GetString()!;
+        }
+        var key=Propose(target);
+        Check(!File.Exists(target));
+        await Reject(()=>Task.FromResult(new WriteRequests().Confirm(key,target,hash,ct)));
+        await Reject(()=>Task.FromResult(requests.Confirm(Propose(target),target,"wrong",ct)));
+        await Reject(()=>Task.FromResult(requests.Confirm(Propose(target),target+"x",hash,ct)));
+        var script=Path.ChangeExtension(target,"cmd");
+        await Reject(()=>Task.FromResult(requests.Confirm(Propose(script),script,hash,ct)));
+        requests.Confirm(key,target,hash,ct);
+        Check(File.ReadAllText(target)==body);
+        await Reject(()=>Task.FromResult(requests.Confirm(key,target,hash,ct)));
+        await Reject(()=>Task.FromResult(requests.Confirm(Propose(target),target,hash,ct)));
+        File.Delete(target);
+        Console.WriteLine("PASS one-time write, link isolation, tamper, extension, overwrite and replay rejection");
+    }
+    {
+        var visible=new Files(new(){["test"]=root});
+        byte[] sample=[255,216,255,217];
+        var sha=Convert.ToHexString(SHA256.HashData(sample)).ToLowerInvariant();
+        var photo=Path.Combine(root,"strata-web-"+sha+".jpg");
+        var receipt="strata-web:"+sha+"\nmetadata";
+        File.WriteAllBytes(photo,sample);
+        Check((await visible.ScreenshotLink(receipt,ct,root)).Contains("![网页截图](file:///"));
+        await Reject(()=>new Files(new()).ScreenshotLink(receipt,ct,root));
+        await Reject(()=>visible.ScreenshotLink("strata-web:../other",ct,root));
+        File.WriteAllBytes(photo,[255,216,0,255,217]);
+        await Reject(()=>visible.ScreenshotLink(receipt,ct,root));
+        File.Delete(photo);
+        Console.WriteLine("PASS screenshot link, revoked sharing, invalid receipt and replaced image");
+    }
     var mixed=J(new Files(new(){["测试"]=root,["missing"]=Path.Combine(root,Guid.NewGuid().ToString())}).Roots());
     Check(mixed.GetProperty("items").GetArrayLength()==1&&mixed.GetProperty("skipped").GetInt32()==1);
     var files=new Files(new(){["测试"]=root});

@@ -26,6 +26,9 @@ sealed class Files(Dictionary<string,string> roots)
     public Func<long> Now=()=>Environment.TickCount64;
     static string Id()=>Guid.NewGuid().ToString("N");
     internal static bool Protected(string path){
+        var profiles=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"StrataBluetooth","EdgeProfiles");
+        if(path.Equals(profiles,StringComparison.OrdinalIgnoreCase) ||
+           path.StartsWith(profiles+"\\",StringComparison.OrdinalIgnoreCase))return true;
         var windows=Environment.GetFolderPath(Environment.SpecialFolder.Windows);
         if(windows.Length>0 && (path.Equals(windows,StringComparison.OrdinalIgnoreCase) ||
            path.StartsWith(windows+"\\",StringComparison.OrdinalIgnoreCase)))return true;
@@ -45,6 +48,23 @@ sealed class Files(Dictionary<string,string> roots)
             name.ToString()!=@"\\?\"+path||!GetFileInformationByHandle(h,out var i)||
             (i.attr&0x441440)!=0||i.links>1&&(i.attr&16)==0)throw new UnauthorizedAccessException();
         return i;
+    }
+    internal static void CreateApprovedText(string path,byte[] bytes){
+        if(!Path.IsPathFullyQualified(path)||path.StartsWith('\\')||path.AsSpan(2).Contains(':')||
+           path!=Path.GetFullPath(path)||Protected(path)||path.Any(c=>char.IsControl(c)||
+           char.GetUnicodeCategory(c)==System.Globalization.UnicodeCategory.Format)||
+           !new[]{".txt",".md",".csv",".json",".log"}.Contains(Path.GetExtension(path),StringComparer.OrdinalIgnoreCase))
+            throw new UnauthorizedAccessException();
+        var parent=Path.GetDirectoryName(path)!;
+        Check(parent);
+        // Pin the directory and reject junctions, aliases and device paths.
+        using var dir=CreateFile(parent,0,3,0,3,0x02200000,0);
+        Verify(dir,parent);
+        if(File.Exists(path))throw new IOException("ALREADY_EXISTS");
+        using var output=new FileStream(path,FileMode.CreateNew,FileAccess.Write,FileShare.None);
+        Verify(output.SafeFileHandle,path);
+        output.Write(bytes);
+        output.Flush(true);
     }
     static Entry Inspect(string root,string path){
         Check(path);
@@ -131,6 +151,18 @@ sealed class Files(Dictionary<string,string> roots)
         var e=Inspect(root,path);
         if(e.Dir||e.Meta.Size is <=0 or >16777216)throw new UnauthorizedAccessException();
         return ReadVerified(e,chunk,ct);
+    }
+    internal async Task<string> ScreenshotLink(string receipt,CancellationToken ct,string? shared=null){
+        var match=System.Text.RegularExpressions.Regex.Match(receipt,@"\Astrata-web:([a-f0-9]{64})(?:\r?\n|\z)");
+        if(!match.Success)throw new InvalidDataException();
+        var digest=match.Groups[1].Value;
+        shared??=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"StrataBluetooth","Shared");
+        var path=Path.Combine(shared,"strata-web-"+digest+".jpg");
+        // Reuse Preview's approved-root, file identity and link checks. No bytes go to the phone here.
+        var meta=await Preview(path,(_,_)=>Task.CompletedTask,ct);
+        var actual=System.Text.Json.JsonSerializer.SerializeToElement(meta).GetProperty("sha256").GetString();
+        if(!digest.Equals(actual,StringComparison.OrdinalIgnoreCase))throw new IOException("STALE_FILE");
+        return "\n\n![网页截图]("+new Uri(path).AbsoluteUri.Replace("(","%28").Replace(")","%29")+")\n\n";
     }
     public async Task<object> Download(string ticket,string request,Func<long,byte[],Task> chunk,CancellationToken ct){
         if(!tickets.TryRemove(ticket,out var t)||t.Until<=Now()||t.Request!=request)throw new IOException("EXPIRED");

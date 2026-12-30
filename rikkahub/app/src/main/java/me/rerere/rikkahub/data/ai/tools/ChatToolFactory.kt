@@ -51,6 +51,7 @@ class ChatToolFactory(
         buildList<Tool> {
             addAll(localTools.getTools(assistant.localTools).filter { it.name in local.strata.StrataProvider.allowed })
             if (local.strata.Client.chatImages) addAll(local.strata.phoneFileTools(context))
+            if (local.strata.Client.writeRequests && local.strata.Client.mcp) add(local.strata.pcWriteTool())
             if (local.strata.Client.roots?.isNotEmpty() == true) add(local.strata.pcFileTool(context))
         }.map { tool ->
             tool.copy(needsApproval = { input ->

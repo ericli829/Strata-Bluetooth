@@ -10,6 +10,7 @@ class Session(Wire wire,Strata api,Files files,Action<string>? stage=null)
     int part;
     int chatting,downloading;
     int accessRequested;
+    readonly WriteRequests writes=new();
     readonly ConcurrentDictionary<string,(long offset,TaskCompletionSource ack)> pending=new();
     public async Task Run(CancellationToken ct){
         using var link=CancellationTokenSource.CreateLinkedTokenSource(ct);
@@ -74,6 +75,10 @@ class Session(Wire wire,Strata api,Files files,Action<string>? stage=null)
             var a=f.args;
             string Arg(string k)=>a.GetProperty(k).GetString()!;
             switch(f.op){
+                case "file.approveText":
+                    result=writes.Confirm(Arg("proposal"),Arg("path"),Arg("sha256"),ct);
+                    stage?.Invoke("approved_text_created");
+                    break;
                 case "files.roots":result=files.Roots();break;
                 case "files.requestAccess":
                     if(files.FullRead()){result=new{fullRead=true};break;}
@@ -103,12 +108,12 @@ class Session(Wire wire,Strata api,Files files,Action<string>? stage=null)
                             await files.Download(Arg("ticket"),Arg("request"),Chunk,ct);
                     }finally{pending.TryRemove(f.request,out _);Volatile.Write(ref downloading,0);}
                     break;
-                case "models.list":result=new{models=await api.Models(ct),attachmentRoots=files.SharedPaths(),canRequestAccess=true,fullRead=files.FullRead()};break;
+                case "models.list":result=new{models=await api.Models(ct),attachmentRoots=files.SharedPaths(),canRequestAccess=true,writeRequests=true,fullRead=files.FullRead()};break;
                 case "chat.start":
                     if(Interlocked.Exchange(ref chatting,1)!=0)throw new InvalidDataException();
                     try{
                         stage?.Invoke("chat_start");
-                        await api.Chat(f.body,s=>Send("chat.delta",new{},Encoding.UTF8.GetBytes(s)),ct,call=>{stage?.Invoke("phone_tool");return Send("chat.tool",new{},call);},()=>Send("chat.mcp",new{}),thought=>Send("chat.reasoning",new{},Encoding.UTF8.GetBytes(thought)),stage);
+                        await api.Chat(f.body,s=>Send("chat.delta",new{},Encoding.UTF8.GetBytes(s)),ct,call=>{stage?.Invoke("phone_tool");return Send("chat.tool",new{},writes.Offer(call));},()=>Send("chat.mcp",new{}),thought=>Send("chat.reasoning",new{},Encoding.UTF8.GetBytes(thought)),stage,screenshot:receipt=>files.ScreenshotLink(receipt,ct));
                         stage?.Invoke("chat_done");
                     }
                     finally{Volatile.Write(ref chatting,0);}
@@ -119,7 +124,7 @@ class Session(Wire wire,Strata api,Files files,Action<string>? stage=null)
         }catch(Exception e){
             var code=ct.IsCancellationRequested?"CANCELLED":e switch{
                 TimeoutException=>"LINK_LOST",
-                IOException{Message:"EXPIRED" or "STALE_FILE"}=>e.Message,
+                IOException{Message:"EXPIRED" or "STALE_FILE" or "ALREADY_EXISTS"}=>e.Message,
                 InvalidOperationException{Message:"AUTH_FAILED"}=>"AUTH_FAILED",
                 HttpRequestException or InvalidOperationException=>"UPSTREAM_UNAVAILABLE",
                 _=>"ACCESS_DENIED"};

@@ -25,6 +25,7 @@ internal fun matchesRevision(expected:String,actual:String,expectedSize:Long,siz
     expected.isNotBlank() && expected==actual && expectedSize>=0 && expectedSize==size
 
 internal fun referenceError(code:String)=when(code){
+    "ALREADY_EXISTS" -> "文件已存在，不允许覆盖。请先与用户确认其他名称"
     "EXPIRED","STALE_FILE" -> "引用失效或文件已改变，请重新检索"
     "CANCELLED" -> "已取消"
     "ACCESS_DENIED" -> "无法访问，请检查共享范围、路径大小写、文件是否存在或其他下载是否占用"
@@ -134,6 +135,15 @@ internal object Attachments {
             if(!done && peer==Client.peer)Client.send("cancel",request)
         }
     }
+    suspend fun approveWrite(input:JsonObject):String {
+        check(Client.writeRequests && Client.mcp){"请连接支持单次写入审批的电脑并开启 MCP"}
+        val proposal=input.getValue("proposal").jsonPrimitive.content
+        require(Regex("[0-9a-f]{32}").matches(proposal)){"申请无效，需指定文件和 1 至 8192 字节正文"}
+        val text=input.getValue("content").jsonPrimitive.content
+        val digest=MessageDigest.getInstance("SHA-256").digest(text.toByteArray()).joinToString(""){"%02x".format(it)}
+        val args=JSONObject().put("proposal",proposal).put("path",input.getValue("path").jsonPrimitive.content).put("sha256",digest)
+        return exchange("file.approveText",args,Client.peer).toString()
+    }
     suspend fun lookup(c:Context,input:JsonObject):String {
         val path=input["path"]?.jsonPrimitive?.content.orEmpty().replace('/','\\')
         if(path.isEmpty())return JSONObject().put("sharedRoots",JSONArray(Client.roots.orEmpty())).toString()
@@ -211,6 +221,20 @@ internal object Attachments {
         job.start()
     }
 }
+
+internal fun pcWriteTool()=Tool(name="pc_request_write",
+    description="Request ONE manual phone approval to create a new UTF-8 text file outside the workspace on Windows. Provide absolute path with filename (.txt/.md/.csv/.json/.log) and exact content (1-8192 bytes). Existing folder only. No overwrite, scripts, deletion or directory permission. This tool performs the write itself. Do not use ask_user or files__write_file for this.",
+    parameters={InputSchema.Obj(properties=buildJsonObject{
+        for(k in listOf("path","content"))put(k,buildJsonObject { put("type","string") })
+    },required=listOf("path","content"))},
+    needsApproval={true},
+    execute={ arg ->
+        val result=try {Attachments.approveWrite(arg.jsonObject)}
+        catch(e:TimeoutCancellationException){"未收到写入结果，请检查目标文件，不要自动重试"}
+        catch(e:CancellationException){throw e}
+        catch(e:Exception){"未确认写入成功："+e.message+"。请核对目录、文件名和审批时效，不要自动重试。"}
+        listOf(UIMessagePart.Text(result))
+    })
 
 internal fun pcFileTool(ctx:Context)=Tool(name="pc_files",
     description="Windows Bridge display and transfer metadata only. For image analysis use disk__read_media_file if available. No path lists shared roots. Absolute Windows directory lists 7 entries (optional query substring, offset=nextOffset until -1). Absolute file returns verified metadata and ref. Insert ![name](ref) in the answer. Never claim delivery. No file content read.",

@@ -1,6 +1,7 @@
 import dns from 'node:dns/promises';
 import http from 'node:http';
 import https from 'node:https';
+import { gunzipSync, inflateSync, brotliDecompressSync, zstdDecompressSync } from 'node:zlib';
 import { execFileSync } from 'node:child_process';
 import { join } from 'node:path';
 import ipaddr from 'ipaddr.js';
@@ -24,6 +25,12 @@ function localProxy() {
 const proxy=localProxy();
 const httpsAgent=new https.Agent({keepAlive:false,proxyEnv:proxy?{HTTPS_PROXY:proxy}:undefined});
 const dnsCache=new Map();
+const resolving=new Map();
+function sharedLookup(host){
+  if(!resolving.has(host))
+    resolving.set(host,publicRecords(host).finally(()=>resolving.delete(host)));
+  return resolving.get(host);
+}
 async function publicRecords(host) {
   const cached=dnsCache.get(host);
   if(cached?.until>Date.now())return cached.ips;
@@ -55,11 +62,22 @@ export async function publicUrl(raw) {
   // Fake-IP proxies synthesize benchmark addresses. Resolve the public name
   // independently, never dial the synthetic range or a private DNS answer.
   if (!ipaddr.isValid(host) && ips.length && ips.every(x=>/^198\.(18|19)\./.test(x.address))) {
-    ips=await publicRecords(host);
+    ips=await sharedLookup(host);
   }
   if (!ips.length || ips.some(({address}) => ipaddr.process(address).range() !== 'unicast'))
     throw Error('Private or reserved network blocked');
   return {u, ip:ips[0]};
+}
+
+export function decodeBody(data,headers){
+  const encoding=(headers['content-encoding']||'identity').toLowerCase().trim();
+  if(!data.length || encoding==='identity')return data;
+  const decode=new Map([['gzip',gunzipSync],['deflate',inflateSync],['br',brotliDecompressSync],['zstd',zstdDecompressSync]]).get(encoding);
+  if(!decode)throw Error('Unsupported content encoding');
+  const plain=decode(data,{maxOutputLength:6000000});
+  delete headers['content-encoding'];
+  delete headers['content-length'];
+  return plain;
 }
 
 export async function request(raw, method='GET', headers={}) {
@@ -74,7 +92,7 @@ export async function request(raw, method='GET', headers={}) {
       signal:AbortSignal.timeout(15000),
       headers:{host:u.host,'user-agent':headers['user-agent'] || 'StrataReader/1.0',
                'accept':headers.accept || 'text/html,text/plain,application/json',
-               'accept-encoding':'identity'}
+               'accept-encoding':'gzip, deflate, br'}
     }, res => {
       let size=0;
       const parts=[];
@@ -83,7 +101,10 @@ export async function request(raw, method='GET', headers={}) {
         if ((size+=part.length)>3_000_000) res.destroy(Error('Resource too large'));
         else parts.push(part);
       });
-      res.on('end',()=>resolve({status:res.statusCode, headers:res.headers, body:Buffer.concat(parts)}));
+      res.on('end',()=>{
+        try{resolve({status:res.statusCode, headers:res.headers, body:decodeBody(Buffer.concat(parts),res.headers)});}
+        catch(e){reject(e);}
+      });
     });
     req.on('error',reject);
     req.end();
@@ -97,7 +118,7 @@ export async function article(url) {
       url=new URL(headers.location,url).href;
       continue;
     }
-    if(status!==200) throw Error('HTTP '+status);
+    if(status!==200) throw Error('Anonymous fetch HTTP '+status+'. No login session was used.');
     const type=headers['content-type'] || '';
     if(!/^(text\/|application\/(json|xhtml\+xml))/i.test(type)) throw Error('Expected a text page');
     const text=new TextDecoder(type.match(/charset=["']?([\w-]+)/i)?.[1] || 'utf-8').decode(body);

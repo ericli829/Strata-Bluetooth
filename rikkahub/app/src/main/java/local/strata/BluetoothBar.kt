@@ -22,6 +22,9 @@ fun BluetoothBar(hasImages: Boolean) {
     val ctx = LocalContext.current
     var open by remember { mutableStateOf(false) }
     var devices by remember { mutableStateOf(listOf<Pair<String,String>>()) }
+    val service = Intent(ctx,Link::class.java)
+    val prefs = remember(ctx) { ctx.getSharedPreferences("strata-peers",0) }
+    var forceList by remember { mutableStateOf(false) }
     fun choose() {
         val adapter = ctx.getSystemService(BluetoothManager::class.java)?.adapter
         if (adapter == null || !adapter.isEnabled) {
@@ -29,19 +32,30 @@ fun BluetoothBar(hasImages: Boolean) {
             return
         }
         devices = adapter.bondedDevices.map { (it.name ?: "电脑") to it.address }
-        open = true
+        val saved=prefs.getString("default",null)
+        if (!forceList && saved!=null && devices.any { it.second==saved }) {
+            ctx.startForegroundService(service.putExtra("address",saved))
+        } else open = true
     }
     val permission = rememberLauncherForActivityResult(RequestMultiplePermissions()) {
         if (it["android.permission.BLUETOOTH_CONNECT"] == true) choose()
         else Client.info = "需要附近设备权限"
     }
-    val service = Intent(ctx,Link::class.java)
+    fun connect(list:Boolean) {
+        forceList=list
+        if (Build.VERSION.SDK_INT >= 31) {
+            val permissions = mutableListOf("android.permission.BLUETOOTH_CONNECT")
+            if (Build.VERSION.SDK_INT >= 33) permissions.add("android.permission.POST_NOTIFICATIONS")
+            permission.launch(permissions.toTypedArray())
+        } else choose()
+    }
     if (open) {
         AlertDialog(
             onDismissRequest = { open = false },
             title = { Text("已配对的电脑") },
             text = {
                 Column(Modifier.verticalScroll(rememberScrollState())) {
+                    Text("成功连接后设为默认电脑。电脑 MCP 默认开启，可按电脑关闭。")
                     if (devices.isEmpty()) Text("先在系统蓝牙设置中配对电脑")
                     for ((name, address) in devices) {
                         FilledTonalButton(
@@ -57,32 +71,21 @@ fun BluetoothBar(hasImages: Boolean) {
             confirmButton = { TextButton(onClick = { open = false }) { Text("关闭") } },
         )
     }
-    var confirmMcp by remember { mutableStateOf(false) }
-    if (!Client.connected) LaunchedEffect(Unit) { confirmMcp = false }
-    if (confirmMcp && Client.connected) AlertDialog(
-        onDismissRequest = { confirmMcp = false },
-        title = { Text("允许本次连接使用电脑 MCP？") },
-        text = { Text("Strata 可以按电脑端已有配置自动调用工具，包括浏览器或记忆服务。权限独立于电脑文件下载，可能产生外部操作。断开后自动关闭。") },
-        confirmButton = { TextButton(onClick = { Client.mcp = true; confirmMcp = false }) { Text("允许") } },
-        dismissButton = { TextButton(onClick = { confirmMcp = false }) { Text("取消") } },
-    )
     if (Downloads.show) Downloads.Panel()
     Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         FilledTonalButton(onClick = {
             if (Client.connected || Client.status.startsWith("连接中")) ctx.stopService(service)
-            else if (Build.VERSION.SDK_INT >= 31) {
-                val permissions = mutableListOf("android.permission.BLUETOOTH_CONNECT")
-                if (Build.VERSION.SDK_INT >= 33) permissions.add("android.permission.POST_NOTIFICATIONS")
-                permission.launch(permissions.toTypedArray())
-            } else choose()
+            else connect(false)
         }) { Text(if (Client.connected) "断开蓝牙" else Client.status) }
+        if(!Client.connected && !Client.status.startsWith("连接中"))
+            TextButton(onClick={connect(true)}) { Text("选择电脑") }
         PhoneFilesButton()
         ApprovalButton()
         if (Client.connected) {
             if (Client.toolsSupported) {
                 FilterChip(selected = Client.mcp, onClick = {
-                    if (Client.mcp) Client.mcp = false else confirmMcp = true
-                }, label = { Text(if (Client.mcp) "电脑 MCP 已开" else "电脑 MCP") })
+                    Client.saveMcpPreference(!Client.mcp)
+                }, label = { Text(if (Client.mcp) "MCP 请求已开" else "MCP 请求已关") })
             } else Text("请更新电脑 Bridge 以启用工具")
             TextButton(onClick = { Client.send("models.list") }) {
                 Text(Client.model.ifBlank { "刷新模型" }, Modifier.widthIn(max = 135.dp),

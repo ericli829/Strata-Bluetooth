@@ -91,7 +91,7 @@ fun PhoneFilesButton(){
             if(Client.connected){
                 HorizontalDivider()
                 Text("电脑共享 · "+(Client.roots?.joinToString("、")?.ifBlank{"无"} ?: "请更新 Bridge"))
-                Text("在电脑托盘的「手机 · 电脑文件」增减范围。电脑 MCP 独立控制，重连后需再次启用。")
+                Text("在电脑托盘的「手机 · 电脑文件」增减范围。电脑 MCP 独立控制，默认开启，可按电脑关闭。")
                 if(Client.pcFullRead)Text("全部固定盘已允许只读访问")
                 else if(Client.canRequestAccess)TextButton(onClick={
                     Client.send("files.requestAccess")

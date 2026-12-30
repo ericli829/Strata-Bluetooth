@@ -73,6 +73,7 @@ foreach ($variant in @(
     $permissions=& "$bt\aapt.exe" dump permissions $apk.FullName
     if($LASTEXITCODE -or ($permissions -notcontains "package: $($variant.Id)") -or ($permissions -match 'android.permission.INTERNET') -or !($permissions -match 'android.permission.BLUETOOTH_CONNECT')){throw "$flavor package or permission check failed"}
     Copy-Item $apk.FullName (Join-Path '.tools\delivery' $variant.File) -Force
+    & "$PSScriptRoot\publish-release.ps1" -Apk $variant.File
     Write-Output "Verified $($variant.Id) -> $($variant.File)"
 }
 Write-Output 'RIKKAHUB BUILD, TESTS AND PERMISSIONS PASSED'

@@ -7,12 +7,21 @@ import kotlinx.coroutines.flow.flow
 import org.json.JSONObject
 import java.util.concurrent.Executors
 
+internal fun shouldRequestMcp(supported:Boolean,saved:Boolean?)=supported && (saved ?: true)
+
 object Client {
     lateinit var app: Context
     var status by mutableStateOf("连接电脑")
     var info by mutableStateOf("")
     var model by mutableStateOf("")
     var mcp by mutableStateOf(false)
+        private set
+    var writeRequests by mutableStateOf(false)
+    fun saveMcpPreference(enabled:Boolean) {
+        if(!connected || !toolsSupported || peer.isBlank())return
+        app.getSharedPreferences("strata-peers",0).edit().putBoolean("mcp:$peer",enabled).apply()
+        mcp=enabled
+    }
     var toolsSupported by mutableStateOf(false)
     var chatImages by mutableStateOf(false)
     var peer by mutableStateOf("")
@@ -39,6 +48,11 @@ object Client {
         wire = w
         close = stop
         toolsSupported = supportsTools
+        if(peer.isNotBlank()){
+            val prefs=app.getSharedPreferences("strata-peers",0)
+            prefs.edit().putString("default",peer).apply()
+            mcp=shouldRequestMcp(supportsTools,if(prefs.contains("mcp:$peer")) prefs.getBoolean("mcp:$peer",true) else null)
+        }
         connected = true
         status = "蓝牙已连接"
         info = "查询模型中"
@@ -49,6 +63,7 @@ object Client {
         Attachments.disconnect()
         roots=null
         canRequestAccess=false
+        writeRequests=false
         pcFullRead=false
         peer=""
         wire = null
@@ -108,6 +123,7 @@ object Client {
         if (f.args.optBoolean("accessRequested")) info="已发送请求，请在电脑托盘确认并重新连接"
         if(f.args.has("fullRead"))pcFullRead=f.args.optBoolean("fullRead")
         if (f.args.has("models")) {
+            writeRequests=f.args.optBoolean("writeRequests")
             canRequestAccess=f.args.optBoolean("canRequestAccess")
             roots=f.args.optJSONArray("attachmentRoots")?.let { a-> List(a.length()){ a.getString(it) } }
             model = f.args.getJSONArray("models").optString(0)

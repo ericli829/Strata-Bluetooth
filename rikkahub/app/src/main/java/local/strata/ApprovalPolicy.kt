@@ -13,7 +13,7 @@ import androidx.compose.ui.unit.dp
 
 internal enum class Approval(val label:String) { MANUAL("手动"), SMART("智能"), AUTO("自动") }
 
-internal fun askBefore(mode:Approval, tool:String, action:String?):Boolean = tool=="ask_user" || when(mode) {
+internal fun askBefore(mode:Approval, tool:String, action:String?):Boolean = tool=="pc_request_write" || tool=="ask_user" || when(mode) {
     Approval.MANUAL -> true
     Approval.AUTO -> false
     Approval.SMART -> when(tool) {
@@ -55,7 +55,7 @@ internal fun ApprovalButton(){
     if(!open)return
     AlertDialog(onDismissRequest={open=false},title={ Text("工具与传输审批") },text={
         Column(Modifier.verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(8.dp)){
-            Text("手动逐次确认。智能放行时间、绘图及文件元数据，读取手机文本并发往电脑仍需确认。自动允许已启用工具，包括剪贴板、日历和脚本，系统权限仍有效。电脑 MCP 由连接开关单独控制。")
+            Text("手动逐次确认。智能放行时间、绘图及文件元数据，读取手机文本并发往电脑仍需确认。自动允许已启用工具，包括剪贴板、日历和脚本，系统权限仍有效。电脑 MCP 默认开启，按电脑保存。工作区外新建文本始终需要手动批准，仅限本次文件。")
             val names=linkedMapOf("default" to "默认模式","phone_files" to "手机文件检索","phone_read" to "手机文本 → 电脑",
                 "pc_files" to "电脑文件检索","get_time_info" to "时间","chart_display" to "图表",
                 "eval_javascript" to "脚本","clipboard_tool" to "剪贴板","calendar_query" to "读取日历","calendar_create" to "写入日历",
