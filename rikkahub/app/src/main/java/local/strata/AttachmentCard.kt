@@ -35,7 +35,7 @@ internal fun AttachmentCard(ref:String){
         val error=Attachments.errors[ref] ?: localError
         val connected=Client.connected && Client.peer==entry.peer && Client.roots!=null
         val transfer=remember(Policy.revision,Client.peer){Policy.mode(ctx,"transfer")}
-        LaunchedEffect(retry,connected,transfer){
+        LaunchedEffect(retry,connected,transfer,Policy.revision){
             localError=null
             if(!entry.pc){
                 try { local=withContext(Dispatchers.IO){entry.localUri(ctx)} }
@@ -44,7 +44,7 @@ internal fun AttachmentCard(ref:String){
                 if(file!=null && !file.isFile)Attachments.received.remove(ref)
                 val cached=entry.cached(ctx)
                 if(cached.isFile && cached.length()==entry.size)Attachments.received[ref]=cached
-                else if(connected && error==null && autoImage(transfer,entry.image,entry.size)) Attachments.fetch(entry,true)
+                else if(connected && error==null && canAutoReceive(ctx,entry)) Attachments.fetch(entry,true)
             }
         }
         val source=if(entry.pc)file?.takeIf { it.isFile && it.length()==entry.size }?.let{ Uri.fromFile(it) } else local
@@ -56,6 +56,7 @@ internal fun AttachmentCard(ref:String){
             !entry.pc -> "正在核验本地权限"
             !Client.connected -> "仅元数据 · 请连接原电脑"
             !connected -> "仅元数据 · 请检查连接的电脑或更新 Bridge"
+            entry.data.has("sha256") && transfer==Approval.MANUAL -> "仅元数据 · 点按接收，自动加载请设置「电脑图片 → 手机」"
             else -> "仅元数据 · 等待授权"
         }
         OutlinedCard(Modifier.fillMaxWidth()){

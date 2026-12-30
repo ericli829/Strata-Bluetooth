@@ -113,7 +113,13 @@ class Session(Wire wire,Strata api,Files files,Action<string>? stage=null)
                     if(Interlocked.Exchange(ref chatting,1)!=0)throw new InvalidDataException();
                     try{
                         stage?.Invoke("chat_start");
-                        await api.Chat(f.body,s=>Send("chat.delta",new{},Encoding.UTF8.GetBytes(s)),ct,call=>{stage?.Invoke("phone_tool");return Send("chat.tool",new{},writes.Offer(call));},()=>Send("chat.mcp",new{}),thought=>Send("chat.reasoning",new{},Encoding.UTF8.GetBytes(thought)),stage,screenshot:receipt=>files.ScreenshotLink(receipt,ct));
+                        object? verifiedShot=null;
+                        Task Emit(string text){
+                            var shot=verifiedShot;
+                            verifiedShot=null;
+                            return Send("chat.delta",shot==null ? new{} : new{screenshot=shot},Encoding.UTF8.GetBytes(text));
+                        }
+                        await api.Chat(f.body,Emit,ct,call=>{stage?.Invoke("phone_tool");return Send("chat.tool",new{},writes.Offer(call));},()=>Send("chat.mcp",new{}),thought=>Send("chat.reasoning",new{},Encoding.UTF8.GetBytes(thought)),stage,screenshot:receipt=>files.ScreenshotLink(receipt,ct,verified:meta=>verifiedShot=meta));
                         stage?.Invoke("chat_done");
                     }
                     finally{Volatile.Write(ref chatting,0);}

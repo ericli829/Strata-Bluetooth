@@ -324,7 +324,7 @@ class Strata(int port,string key,Action<string> status,HttpMessageHandler? mock=
         if(Match(request,shot) && !Match(request,"不要|不用|无需|别发|禁止|仅分析|手机屏幕|匿名|不登录") && Match(request,xSite)){
             directShot=!Match(last,"先问|请问我|向我提问|征求|确认后");
             var waitHint=Match(last,"也截|没有可用内容|立即|不用等")?"设置 wait_seconds=0 立即取当前画面。":"设置 wait_seconds=18，等待工具返回，未加载完也照常展示。";
-            return waitHint+"本轮用户要求 X 的真实截图。仅调用已声明的 pc__share_screenshot 一次，url 为 https://x.com/ 或用户给出的具体 X 地址。后台复用 X 专用资料，直接发送。不要调用 open、fetch、login 或 ask_user。Bridge 自动把图片插入回答，不需要 ref，不要自行编造路径。即使未加载完整也保留真实截图。失败直接报告本次原因，不要再尝试或用 render 造图。";
+            return waitHint+"本轮用户要求 X 的真实截图。仅调用已声明的 pc__share_screenshot 一次，url 为 https://x.com/ 或用户给出的具体 X 地址。后台复用 X 专用资料，直接发送。不要调用 open、fetch、login 或 ask_user。Bridge 仅插入截图引用，手机独立核验下载。不得声称手机已收到或已渲染，不需要 ref，不要自行编造路径。即使未加载完整也保留真实截图。失败直接报告本次原因，不要再尝试或用 render 造图。";
         }
         if(Match(last,shot) && Match(last,"已登录|登录态|我的账号|个人主页") &&
            !Match(last,"不要|不用|无需|别发|禁止|仅分析|手机屏幕|匿名|不登录"))
@@ -332,7 +332,7 @@ class Strata(int port,string key,Action<string> status,HttpMessageHandler? mock=
         if(Match(last,shot) && Match(last,"网站|网址|访问|网页|浏览器|https?://|bilibili|哔哩|B站") &&
            !Match(last,"不用|不要|不必|禁止|无需|仅分析|别发|登录|隐私|cookie|手机屏幕")){
             var site=Match(last,"bilibili|哔哩|B站") && !Match(last,"https?://")?"B 站首页地址为 https://www.bilibili.com/ 。":"";
-            return "若用户要求获取公开网页截图，直接调用已声明的 pc__share_screenshot 一次，参数 url。"+site+"不要先 open。成功后 Bridge 自动添加图片，请简短说明真实画面并结束，勿重复发图。失败则报告原因，不要生成替代图片。";
+            return "若用户要求获取公开网页截图，直接调用已声明的 pc__share_screenshot 一次，参数 url。"+site+"不要先 open。成功后 Bridge 添加引用，禁止声称手机已收到或已渲染，请简短说明真实画面并结束，勿重复发图。失败则报告原因，不要生成替代图片。";
         }
         if(last.Length==0 || Match(last,"手机(上|里|端|文件)|phone_files|不要读|不要看|无需分析|只展示|只贴|不用看|仅展示|不调用|不要调用|禁止调用"))return "";
         if(!rows.Any(m=>Match(Text(m),@"[a-z]:[/\\].{0,1024}?\.(png|jpe?g|webp|bmp|gif)|read_media_file")))return "";

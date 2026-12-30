@@ -127,7 +127,7 @@ sealed class Files(Dictionary<string,string> roots)
             "size"=>list.OrderBy(e=>e.Meta.Size),"date"=>list.OrderByDescending(e=>e.Meta.Time),
             "ext"=>list.OrderBy(e=>Path.GetExtension(e.Path)),_=>list.OrderBy(e=>e.Path)};
         var items=ordered.ThenBy(e=>e.Path).Skip(offset).Take(7).Select(e=>Item(e)).ToArray();
-        return new{items,skipped,next=offset+items.Length<list.Count?offset+items.Length:-1};
+        return new{directoryPath=d.Path,items,skipped,next=offset+items.Length<list.Count?offset+items.Length:-1};
     }
     public object Prepare(string id,string request){
         var e=ids[id];
@@ -152,7 +152,7 @@ sealed class Files(Dictionary<string,string> roots)
         if(e.Dir||e.Meta.Size is <=0 or >16777216)throw new UnauthorizedAccessException();
         return ReadVerified(e,chunk,ct);
     }
-    internal async Task<string> ScreenshotLink(string receipt,CancellationToken ct,string? shared=null){
+    internal async Task<string> ScreenshotLink(string receipt,CancellationToken ct,string? shared=null,Action<object>? verified=null){
         var match=System.Text.RegularExpressions.Regex.Match(receipt,@"\Astrata-web:([a-f0-9]{64})(?:\r?\n|\z)");
         if(!match.Success)throw new InvalidDataException();
         var digest=match.Groups[1].Value;
@@ -160,9 +160,12 @@ sealed class Files(Dictionary<string,string> roots)
         var path=Path.Combine(shared,"strata-web-"+digest+".jpg");
         // Reuse Preview's approved-root, file identity and link checks. No bytes go to the phone here.
         var meta=await Preview(path,(_,_)=>Task.CompletedTask,ct);
-        var actual=System.Text.Json.JsonSerializer.SerializeToElement(meta).GetProperty("sha256").GetString();
+        var details=System.Text.Json.JsonSerializer.SerializeToElement(meta);
+        var actual=details.GetProperty("sha256").GetString();
         if(!digest.Equals(actual,StringComparison.OrdinalIgnoreCase))throw new IOException("STALE_FILE");
-        return "\n\n![网页截图]("+new Uri(path).AbsoluteUri.Replace("(","%28").Replace(")","%29")+")\n\n";
+        var version=details.GetProperty("version").GetString();
+        verified?.Invoke(new{path,name=Path.GetFileName(path),size=details.GetProperty("size").GetInt64(),version,sha256=digest});
+        return "\n\n![网页截图]("+new Uri(path).AbsoluteUri.Replace("file:///","pcimg:///").Replace("(","%28").Replace(")","%29")+")\n\n";
     }
     public async Task<object> Download(string ticket,string request,Func<long,byte[],Task> chunk,CancellationToken ct){
         if(!tickets.TryRemove(ticket,out var t)||t.Until<=Now()||t.Request!=request)throw new IOException("EXPIRED");
@@ -185,6 +188,6 @@ sealed class Files(Dictionary<string,string> roots)
             hash.AppendData(data);
             await chunk(at,data);at+=data.Length;
         }
-        return new{size=at,sha256=Convert.ToHexString(hash.GetHashAndReset())};
+        return new{size=at,version=Revision(e),sha256=Convert.ToHexString(hash.GetHashAndReset())};
     }
 }

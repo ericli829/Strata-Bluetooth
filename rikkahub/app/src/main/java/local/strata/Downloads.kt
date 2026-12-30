@@ -1,6 +1,9 @@
 package local.strata
 
 import android.net.Uri
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.text.AnnotatedString
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts.CreateDocument
 import androidx.compose.foundation.layout.*
@@ -19,6 +22,7 @@ object Downloads {
     var selected by mutableStateOf<JSONObject?>(null)
     var ticket by mutableStateOf<JSONObject?>(null)
     var uri by mutableStateOf<Uri?>(null)
+    private var directoryPath by mutableStateOf("")
     var dir by mutableStateOf("")
     var q by mutableStateOf("")
     var sort by mutableStateOf("name")
@@ -31,7 +35,7 @@ object Downloads {
     private var size=0L
     private val digest=MessageDigest.getInstance("SHA-256")
     fun list(d:String="",start:Int=0){
-        if(dir!=d)q=""
+        if(dir!=d){q="";directoryPath=""}
         dir=d;page=id();next=-1
         if(start==0)items=emptyList()
         if(d=="")Client.send("files.roots",page)
@@ -43,10 +47,11 @@ object Downloads {
         if(!ok)uri?.let{u->runCatching{Client.app.contentResolver.delete(u,null,null)}}
         active="";uri=null;ticket=null;selected=null;prepare=""
     }
-    fun clear(){finish();items=emptyList();show=false;dir="";page="";q=""}
+    fun clear(){finish();items=emptyList();show=false;directoryPath="";dir="";page="";q=""}
     suspend fun receive(f:Frame){
         val a=f.args
         if(f.request==page&&a.has("items")){
+            directoryPath=if(dir.isEmpty()) "" else a.optString("directoryPath")
             val arr=a.getJSONArray("items")
             items=items+List(arr.length()){arr.getJSONObject(it)}
             next=a.optInt("next",-1)
@@ -111,6 +116,15 @@ object Downloads {
                         TextButton(onClick={reject()}){Text("返回")}
                     }else{
                         if(dir!=""){
+                            if(directoryPath.isNotEmpty()){
+                                val clipboard=LocalClipboardManager.current
+                                Row(verticalAlignment=androidx.compose.ui.Alignment.CenterVertically){
+                                    SelectionContainer(Modifier.weight(1f)){
+                                        Text(directoryPath,style=MaterialTheme.typography.bodySmall)
+                                    }
+                                    TextButton(onClick={clipboard.setText(AnnotatedString(directoryPath))}){Text("复制路径")}
+                                }
+                            }
                             OutlinedTextField(q,{q=it},label={Text("文件名或扩展名")})
                             Row{listOf("name" to "名称","date" to "日期","size" to "大小","ext" to "类型").forEach{(k,v)->
                                 TextButton(modifier=Modifier.weight(1f),onClick={sort=k;list(dir)}){Text(v)}

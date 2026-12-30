@@ -137,7 +137,13 @@ object Client {
         when (f.op) {
             "chat.mcp" -> info = "Strata 正在使用电脑 MCP"
             "chat.delta", "chat.reasoning", "chat.tool" -> try {
-                t.output.send(f)
+                val shot=if(f.op=="chat.delta")f.args.optJSONObject("screenshot") else null
+                if(shot==null)t.output.send(f)
+                else {
+                    val message=try { Attachments.screenshot(app,shot,peer,f.data.decodeToString()) }
+                    catch(_:Exception) { "\n\n[截图登记失败，请检查电脑连接和文件引用后重试。]\n\n" }
+                    t.output.send(f.copy(data=message.encodeToByteArray()))
+                }
             } catch (_: kotlinx.coroutines.CancellationException) {
                 // The consumer has stopped while a delta was in flight.
             }

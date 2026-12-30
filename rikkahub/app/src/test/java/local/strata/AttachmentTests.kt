@@ -8,6 +8,20 @@ import java.io.ByteArrayOutputStream
 import kotlinx.coroutines.runBlocking
 
 class AttachmentTests {
+    @Test fun screenshotReceiptIsMetadataOnly(){
+        val hash="a".repeat(64)
+        val name="strata-web-$hash.jpg"
+        val m=JSONObject().put("name",name).put("sha256",hash).put("size",69493L)
+            .put("version","B".repeat(64)).put("path","C:\\Users\\Test\\StrataBluetooth\\Shared\\$name")
+        val data=screenshotMetadata(m,"paired")
+        assertEquals("paired",data.getString("peer"))
+        assertFalse(data.has("received"))
+        assertFalse(autoImage(Approval.MANUAL,true,69493L))
+        assertTrue(autoImage(Approval.SMART,true,69493L))
+        assertTrue(runCatching{screenshotMetadata(m,"")}.isFailure)
+        assertTrue(runCatching{screenshotMetadata(JSONObject(m.toString()).put("size",0),"paired")}.isFailure)
+        assertTrue(runCatching{screenshotMetadata(m.put("sha256","c".repeat(64)),"paired")}.isFailure)
+    }
     @Test fun mcpDefaultsAndExplicitOverrides(){
         assertTrue(shouldRequestMcp(true,null))
         assertFalse(shouldRequestMcp(true,false))

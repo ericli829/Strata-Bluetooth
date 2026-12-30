@@ -37,6 +37,21 @@ internal fun attachmentType(name:String,hint:String=""):String =
         ?: MimeTypeMap.getSingleton().getMimeTypeFromExtension(name.substringAfterLast('.',"").lowercase())
         ?: "application/octet-stream"
 
+internal fun screenshotMetadata(meta:JSONObject,peer:String):JSONObject {
+    val sha=meta.getString("sha256")
+    val name=meta.getString("name")
+    val path=meta.getString("path")
+    require(peer.isNotBlank() && Regex("[a-f0-9]{64}").matches(sha))
+    require(name=="strata-web-$sha.jpg" && path.endsWith("\\StrataBluetooth\\Shared\\$name",true))
+    require(path.length<=1024 && Regex("""[A-Za-z]:\\[^:\p{Cc}]+""").matches(path) && ".." !in path.split('\\'))
+    require(meta.getLong("size") in 1L..16777216L && Regex("[A-F0-9]{64}").matches(meta.getString("version")))
+    return JSONObject(meta.toString()).put("peer",peer)
+}
+
+internal fun canAutoReceive(c:Context,a:Attachment):Boolean =
+    (!a.data.has("sha256") || Policy.mode(c,"pc_files")!=Approval.MANUAL) &&
+        autoImage(Policy.mode(c,"transfer"),a.image,a.size)
+
 internal data class Attachment(val ref:String,val data:JSONObject){
     val pc=data.has("peer")
     val name=data.getString("name")
@@ -85,6 +100,14 @@ internal object Attachments {
         val ref=p.getString(hash,null) ?: ("asset:ref_"+id().replace("-",""))
         if(!p.contains(ref))p.edit().putString(hash,ref).putString(ref,raw).apply()
         return ref
+    }
+    fun screenshot(c:Context,meta:JSONObject,peer:String,text:String):String {
+        val data=screenshotMetadata(meta,peer)
+        val ref=register(c,data)
+        val entry=Attachment(ref,data)
+        if(Client.connected && Client.peer==peer && canAutoReceive(c,entry) && !entry.cached(c).isFile)
+            fetch(entry,true)
+        return "\n\n![网页截图]($ref)\n\n"+text.substringAfter(")\n\n","")
     }
     fun phone(c:Context,tree:Uri,doc:String,name:String,size:Long,mime:String,modified:Long)=register(c,
         JSONObject().put("tree",tree.toString()).put("doc",doc).put("name",name).put("size",size).put("mime",mime).put("modified",modified))
@@ -177,7 +200,7 @@ internal object Attachments {
         val job=scope.launch(start=CoroutineStart.LAZY){
             try {
                 lock.withLock {
-                    if(automatic && !autoImage(Policy.mode(Client.app,"transfer"),a.image,a.size))return@withLock
+                    if(automatic && !canAutoReceive(Client.app,a))return@withLock
                     val item=exchange("file.resolve",JSONObject().put("path",a.path).put("version",a.data.getString("version")),a.peer)
                     check(matchesRevision(a.data.getString("version"),item.getString("version"),a.size,item.getLong("size"))){"引用失效"}
                     val dest=a.cached(Client.app)
@@ -198,8 +221,10 @@ internal object Attachments {
                                 Client.send("ack",f.request,JSONObject().put("offset",bytes))
                             }
                         }
+                        val actualHash=digest.digest().joinToString(""){"%02X".format(it)}
                         check(bytes==a.size && end.getLong("size")==bytes &&
-                            digest.digest().joinToString(""){"%02X".format(it)}==end.getString("sha256")){"长度或 SHA-256 校验失败"}
+                            actualHash==end.getString("sha256") &&
+                            (!a.data.has("sha256") || actualHash.equals(a.data.getString("sha256"),true))){"长度或 SHA-256 校验失败"}
                         if(a.image)withContext(Dispatchers.IO){
                             val bounds=android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds=true }
                             android.graphics.BitmapFactory.decodeFile(temp.path,bounds)
