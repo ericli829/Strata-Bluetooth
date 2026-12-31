@@ -9,9 +9,22 @@ import java.util.concurrent.Executors
 
 internal fun shouldRequestMcp(supported:Boolean,saved:Boolean?)=supported && (saved ?: true)
 
+internal enum class LinkState { IDLE, CONNECTING, RECONNECTING, CONNECTED }
+
 object Client {
     lateinit var app: Context
-    var status by mutableStateOf("连接电脑")
+    internal var linkState by mutableStateOf(LinkState.IDLE)
+    val connected get() = linkState == LinkState.CONNECTED
+    internal var transport by mutableStateOf("")
+        private set
+    private var modelQuery by mutableStateOf<String?>(null)
+    internal val queryingModels get() = modelQuery != null
+    @Synchronized internal fun refreshModels(){
+        if(!connected || queryingModels)return
+        val request=id()
+        modelQuery=request
+        send("models.list",request)
+    }
     var info by mutableStateOf("")
     var model by mutableStateOf("")
     var mcp by mutableStateOf(false)
@@ -47,8 +60,7 @@ object Client {
     var canRequestAccess by mutableStateOf(false)
     var pcFullRead by mutableStateOf(false)
     var roots by mutableStateOf<List<String>?>(null)
-    var connected by mutableStateOf(false)
-    private var wire: Wire? = null
+    private var wire: FrameSender? = null
     private var close: () -> Unit = {}
     private val writer = Executors.newSingleThreadExecutor()
     private data class Turn(val request:String,val output:Channel<Frame>,val device:String,val resume:Boolean,val conversation:String,var next:Int=0,val tools:MutableList<Frame> = mutableListOf())
@@ -63,6 +75,10 @@ object Client {
         if(device.isBlank() || !::app.isInitialized)return
         app.getSharedPreferences("strata-peers",0).edit()
             .putStringSet("stops:$device",cancelled.filterValues{it==device}.keys.toSet()).apply()
+    }
+    @Synchronized internal fun revokePython(){
+        val target=turn?.takeIf{it.device==peer}?.request ?: remoteTurn
+        if(connected && target.isNotBlank())send("agent.revoke",args=JSONObject().put("target",target))
     }
     private fun transmitStop(target:String){
         if(stopAck)send("chat.stop",args=JSONObject().put("target",target))
@@ -135,7 +151,7 @@ object Client {
     }
     private var turn: Turn? = null
 
-    private fun submit(block: (Wire) -> Unit) {
+    private fun submit(block: (FrameSender) -> Unit) {
         val w = wire ?: return
         val stop = close
         writer.execute { try { block(w) } catch (_: Exception) { stop() } }
@@ -143,7 +159,7 @@ object Client {
     fun send(op: String, r: String = id(), args: JSONObject = JSONObject()) =
         submit { it.send(op, r, args) }
 
-    @Synchronized fun ready(w: Wire, supportsTools: Boolean = true, images: Boolean = false, resume:Boolean=false, stopAck:Boolean=false, activeTurn:String="", stop: () -> Unit) {
+    @Synchronized fun ready(w: FrameSender, supportsTools: Boolean = true, images: Boolean = false, resume:Boolean=false, stopAck:Boolean=false, activeTurn:String="", replay:JSONObject?=null, transport:String="本地", stop: () -> Unit) {
         supportsResume=resume
         this.stopAck=resume && stopAck
         remoteTurn=activeTurn
@@ -161,24 +177,39 @@ object Client {
             prefs.getStringSet("stops:$peer",emptySet()).orEmpty().forEach{cancelled[it]=peer}
             mcp=shouldRequestMcp(supportsTools,if(prefs.contains("mcp:$peer")) prefs.getBoolean("mcp:$peer",true) else null)
         }
-        connected = true
-        status = "蓝牙已连接"
+        this.transport=transport
+        linkState=LinkState.CONNECTED
         info = "查询模型中"
         if(resume){
             cancelled.filterValues{it==peer}.keys.forEach(::transmitStop)
         }
         val modelsRequest=id()
+        modelQuery=modelsRequest
+        if(resume && replay!=null)applyCapabilities(replay)
+        turn?.let { t ->
+            if(t.resume && resume && t.device==peer){
+                if(replay!=null)resumeTurn(t)
+                else {
+                    mark(t,"已重连 · 等待电脑能力恢复")
+                    restoring=modelsRequest
+                }
+            }else fail(t,"电脑已更换或不支持续传")
+        }
         send("models.list",modelsRequest)
         // Idempotent replay covers a link loss immediately after the final frame.
         if(resume)confirmations.forEach { (request,ack) ->
             if(ack.first==peer)send("chat.received",request,JSONObject().put("count",ack.second))
         }
-        turn?.let { t ->
-            if(t.resume && resume && t.device==peer){
-                mark(t,"已重连 · 等待电脑能力恢复")
-                restoring=modelsRequest
-            }else fail(t,"电脑已更换或不支持续传")
-        }
+    }
+    private fun applyCapabilities(args:JSONObject){
+        desktopAgent=args.optBoolean("desktopAgent")
+        pythonMaxSeconds=args.optInt("pythonMaxSeconds",20)
+        systemPython=args.optBoolean("systemPython")
+        writeRequests=args.optBoolean("writeRequests")
+    }
+    private fun resumeTurn(t:Turn){
+        mark(t,"已重连 · 从第 "+(t.next+1)+" 帧继续")
+        send("chat.resume",t.request,JSONObject().put("next",t.next))
     }
     private fun fail(t:Turn,why:String){
         mark(t,why)
@@ -204,9 +235,10 @@ object Client {
         toolsSupported = false
         chatImages = false
         PcImages.clear()
-        connected = false
+        linkState=if(reconnecting) LinkState.RECONNECTING else LinkState.IDLE
+        transport=""
+        modelQuery=null
         model = ""
-        status = "蓝牙断开"
         info = ""
         turn?.let { t ->
             // The Bridge emits a contiguous tool batch just before done. A partial batch
@@ -214,7 +246,7 @@ object Client {
             t.next-=t.tools.size
             t.tools.clear()
             if(reconnecting && t.resume)mark(t,"连接中断 · 等待续传 "+t.next+" 帧已收")
-            else fail(t,"蓝牙断开 · 回复未确认，未重复提交")
+            else fail(t,"连接断开 · 回复未确认，未重复提交")
         }
         Downloads.clear()
     }
@@ -228,6 +260,7 @@ object Client {
         "UPSTREAM_UNAVAILABLE" -> "请检查电脑上的 Strata 模型"
         "CANCELLED" -> "已停止接收"
         "STALE_FILE", "EXPIRED" -> "文件已改变或授权过期，请重新选择"
+        "TRANSFER_BUSY","NOT_FOUND","ACCESS_DENIED","IO_FAILED","INVALID_DATA" -> referenceError(code)
         else -> "请求失败 · $code"
     }
 
@@ -272,12 +305,13 @@ object Client {
         if (error != null && f.args.optString("code")!="CANCELLED") info = error
         if (f.args.optBoolean("accessRequested")) info="已发送请求，请在电脑托盘确认并重新连接"
         if(f.args.has("fullRead"))pcFullRead=f.args.optBoolean("fullRead")
+        if(f.request==modelQuery && (f.op=="error" || f.op=="done")){
+            modelQuery=null
+            if(error!=null)model=""
+        }
         if (f.args.has("models")) {
-            desktopAgent=f.args.optBoolean("desktopAgent")
+            applyCapabilities(f.args)
             contextWindow=f.args.optInt("contextWindow")
-            pythonMaxSeconds=f.args.optInt("pythonMaxSeconds",20)
-            systemPython=f.args.optBoolean("systemPython")
-            writeRequests=f.args.optBoolean("writeRequests")
             canRequestAccess=f.args.optBoolean("canRequestAccess")
             roots=f.args.optJSONArray("attachmentRoots")?.let { a-> List(a.length()){ a.getString(it) } }
             model = f.args.getJSONArray("models").optString(0)
@@ -286,13 +320,9 @@ object Client {
         if(f.request==restoring && f.op in listOf("done","error")){
             restoring=null
             synchronized(this){
-                turn?.let { t ->
-                    if(error!=null || model.isBlank())fail(t,error?:"重连后模型不可用")
-                    else {
-                        mark(t,"已重连 · 从第 "+(t.next+1)+" 帧继续")
-                        send("chat.resume",t.request,JSONObject().put("next",t.next))
-                    }
-                }
+                // Older hosts report capabilities only after models.list. Replay even on error,
+                // retaining the disabled defaults for unavailable tools.
+                turn?.let(::resumeTurn)
             }
             return
         }

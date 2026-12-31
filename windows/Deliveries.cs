@@ -1,6 +1,6 @@
 
 // A single paired phone, one running turn. Only captured output lives here, never input.
-sealed class Deliveries(Action<string> report){
+sealed partial class AgentRuntime {
     internal sealed record Part(string Op,object Args,byte[] Data);
     internal sealed class Turn(string id,Action<string> report){
         readonly List<Part> parts=new();
@@ -8,6 +8,9 @@ sealed class Deliveries(Action<string> report){
         TaskCompletionSource changed=new(TaskCreationOptions.RunContinuationsAsynchronously);
         int bytes;
         public CancellationToken Token=>stop.Token;
+        readonly CancellationTokenSource python=new();
+        internal CancellationToken PythonRevoked=>python.Token;
+        internal void RevokePython()=>python.Cancel();
         readonly TaskCompletionSource ended=new(TaskCreationOptions.RunContinuationsAsynchronously);
         public Task Ended=>ended.Task;
         DateTime until=DateTime.MaxValue;
@@ -60,9 +63,11 @@ sealed class Deliveries(Action<string> report){
     public string Active {
         get{ lock(turns)return turns.FirstOrDefault(t=>!t.Value.Finished).Key??""; }
     }
-    public void StopRunning(){
-        var id=Active;
-        if(id!="")_=Stop(id);
+    // Revoking execution permission must never cancel unrelated model work.
+    public void RevokePython(string? target){
+        Turn? turn;
+        lock(turns)turn=turns.GetValueOrDefault(target??Active);
+        if(turn!=null && !turn.Finished)turn.RevokePython();
     }
     // Detached streams survive a broken link, but a stop always targets one exact request.
     public async Task<bool> Stop(string id){

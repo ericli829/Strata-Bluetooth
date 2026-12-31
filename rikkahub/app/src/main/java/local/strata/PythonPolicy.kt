@@ -54,7 +54,7 @@ internal object PythonPolicy {
     fun offline()=prefs().getBoolean("desktop:"+Client.peer,false)
     fun setOffline(enable:Boolean){
         prefs().edit().putBoolean("desktop:"+Client.peer,enable).apply()
-        if(!enable)Client.send("agent.revoke")
+        if(!enable)Client.revokePython()
         revision++
     }
     fun lease(task:String):Long=if(!Client.desktopAgent || !offline())0L
@@ -86,7 +86,7 @@ internal object PythonPolicy {
         disconnected()
         leases.revoke(peer)
         prefs().edit().putString("python:"+peer,choice.name).apply()
-        if(Client.desktopAgent && offline())Client.send("agent.revoke")
+        if(Client.desktopAgent && offline())Client.revokePython()
         Attachments.stopPython()
         revision++
     }

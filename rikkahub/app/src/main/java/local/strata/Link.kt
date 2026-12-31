@@ -31,7 +31,7 @@ class Link:Service(){
             var failures=0
             var paired=false
             while(isActive && failures < (if(paired)24 else 4)){
-                Client.status=if(failures==0)"连接中 · 请在电脑确认" else "连接中 · 正在重连"
+                Client.linkState=if(failures==0) LinkState.CONNECTING else LinkState.RECONNECTING
                 if(failures>0)delay(minOf(30000L,1000L shl failures.coerceAtMost(5)))
                 try{connect(addr){paired=true;failures=0}}catch(e:Exception){ensureActive()}
                 finally{
@@ -75,7 +75,14 @@ class Link:Service(){
                 wire.send("hello",args=org.json.JSONObject().put("resume",true))
                 val hello = wire.read()
                 require(hello.op=="hello")
-                withContext(Dispatchers.Main){ Client.peer=addr; Client.ready(wire,hello.args.optBoolean("phoneTools"),hello.args.optBoolean("chatImages"),hello.args.optBoolean("resume"),hello.args.optBoolean("stopAck"),hello.args.optString("activeTurn")){s.close()};onReady() }
+                withContext(Dispatchers.Main){
+                    Client.peer=addr
+                    val caps=hello.args
+                    Client.ready(wire,supportsTools=caps.optBoolean("phoneTools"),images=caps.optBoolean("chatImages"),
+                        resume=caps.optBoolean("resume"),stopAck=caps.optBoolean("stopAck"),
+                        activeTurn=caps.optString("activeTurn"),replay=caps.optJSONObject("replay"),transport="蓝牙"){s.close()}
+                    onReady()
+                }
                 while(isActive){
                     val frame=wire.read()
                     withContext(Dispatchers.Main){

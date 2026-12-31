@@ -2,7 +2,13 @@ using System.Buffers.Binary;
 using System.Text.Json;
 
 record Frame(string op,string request,int seq,JsonElement args,byte[] body);
-class Wire(Stream input,Stream output)
+// Adapters authenticate and bind the peer before handing this channel to Session.
+interface IFrameChannel {
+    Task<Frame> Read(CancellationToken ct);
+    Task Send(string op,string request,int seq,object args,byte[] body,CancellationToken ct);
+}
+
+class Wire(Stream input,Stream output) : IFrameChannel
 {
     readonly SemaphoreSlim writer = new(1);
     public async Task<Frame> Read(CancellationToken ct)

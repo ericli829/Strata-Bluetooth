@@ -28,7 +28,11 @@ internal fun referenceError(code:String)=when(code){
     "ALREADY_EXISTS" -> "文件已存在，不允许覆盖。请先与用户确认其他名称"
     "EXPIRED","STALE_FILE" -> "引用失效或文件已改变，请重新检索"
     "CANCELLED" -> "已取消"
-    "ACCESS_DENIED" -> "无法访问，请检查共享范围、路径大小写、文件是否存在或其他下载是否占用"
+    "ACCESS_DENIED" -> "访问被拒绝，请检查共享范围和读取权限"
+    "TRANSFER_BUSY" -> "已有文件正在传输，请在完成后重试"
+    "NOT_FOUND" -> "文件或目录已不存在，请重新检索"
+    "IO_FAILED" -> "电脑读写失败，请检查文件占用或磁盘状态"
+    "INVALID_DATA" -> "请求或返回数据格式无效，请检查参数"
     else -> "传输失败 · $code"
 }
 

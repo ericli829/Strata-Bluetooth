@@ -84,6 +84,52 @@ class LinkTest {
         } finally {Client.lost()}
     }
 
+    @Test fun replayDoesNotRequireALoadedModel() = runBlocking {
+        for (early in listOf(true,false)) {
+            val sent=java.util.concurrent.LinkedBlockingQueue<Frame>()
+            var current=""
+            val channel=object:FrameSender {
+                override fun send(op:String,request:String,args:JSONObject,data:ByteArray,seq:Int) {
+                    if(op=="chat.commit")current=request
+                    if(op!="chat.received" || request==current)sent.add(Frame(op,request,args,data))
+                }
+            }
+            fun next(op:String):Frame {
+                val frame=requireNotNull(sent.poll(3,java.util.concurrent.TimeUnit.SECONDS))
+                assertEquals(op,frame.op)
+                return frame
+            }
+            try {
+                Client.ready(channel,resume=true){}
+                val first=next("models.list")
+                Client.receive(Frame("done",first.request,JSONObject("""{"models":["test"]}"""),byteArrayOf()))
+                val result=StringBuilder()
+                val job=launch(start=CoroutineStart.UNDISPATCHED){
+                    Client.stream("q".encodeToByteArray()).collect { result.append(it.data.decodeToString()) }
+                }
+                next("chat.part")
+                val request=next("chat.commit").request
+                Client.receive(Frame("chat.accepted",request,JSONObject(),byteArrayOf()))
+                Client.revokePython()
+                assertEquals(request,next("agent.revoke").args.getString("target"))
+                Client.lost(reconnecting=true)
+                val caps=if(early) JSONObject("""{"desktopAgent":true,"systemPython":true}""") else null
+                Client.ready(channel,resume=true,replay=caps){}
+                if(early)assertEquals(request,next("chat.resume").request)
+                val refresh=next("models.list")
+                Client.receive(Frame("error",refresh.request,JSONObject("""{"code":"UPSTREAM_UNAVAILABLE"}"""),byteArrayOf()))
+                if(!early)assertEquals(request,next("chat.resume").request)
+                assertEquals(early,Client.systemPython)
+                assertTrue(Client.model.isBlank())
+                Client.receive(Frame("chat.delta",request,JSONObject(),"cached".encodeToByteArray()))
+                Client.receive(Frame("done",request,JSONObject(),byteArrayOf()))
+                withTimeout(3000){job.join()}
+                assertEquals("cached",result.toString())
+                assertEquals(request,next("chat.received").request)
+            } finally { Client.lost() }
+        }
+    }
+
     @Test fun resumeConsumesOnlyMissingFrames() = runBlocking {
         val first=ByteArrayOutputStream()
         val second=ByteArrayOutputStream()
@@ -96,8 +142,7 @@ class LinkTest {
             }
             withTimeout(3000){while(!first.toString("UTF-8").contains("chat.commit")) delay(10)}
             val reader=Wire(ByteArrayInputStream(first.toByteArray()),ByteArrayOutputStream())
-            reader.read()
-            val request=reader.read().request
+            val request=generateSequence { reader.read() }.first { it.op=="chat.part" }.request
             suspend fun push(op:String,text:String="")=Client.receive(Frame(op,request,JSONObject(),text.encodeToByteArray()))
             push("chat.accepted")
             push("chat.delta","前")

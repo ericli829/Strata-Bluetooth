@@ -7,12 +7,15 @@ import java.util.UUID
 const val SERVICE_ID = "bcca0ff8-a0ef-48fd-b4fb-e74cbe712071"
 fun id() = UUID.randomUUID().toString()
 data class Frame(val op:String,val request:String,val args:JSONObject,val data:ByteArray)
-class Wire(input:InputStream,output:OutputStream) {
+interface FrameSender {
+    fun send(op:String,request:String=id(),args:JSONObject=JSONObject(),data:ByteArray=byteArrayOf(),seq:Int=0)
+}
+
+class Wire(input:InputStream,output:OutputStream) : FrameSender {
     private val reader = DataInputStream(input)
     private val writer = DataOutputStream(output)
     private val incoming = mutableMapOf<String,Int>()
-    @Synchronized fun send(op:String, request:String=id(), args:JSONObject=JSONObject(),
-                           data:ByteArray=byteArrayOf(), seq:Int=0) {
+    @Synchronized override fun send(op:String, request:String, args:JSONObject, data:ByteArray, seq:Int) {
         val h=JSONObject().put("op",op).put("v",1).put("request",request)
             .put("args",args).put("bytes",data.size).put("seq",seq).toString().toByteArray()
         require(h.size<=16384 && data.size<=32768)

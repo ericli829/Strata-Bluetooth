@@ -68,7 +68,7 @@ class AttachmentTests {
         assertFalse(askBefore(Approval.AUTO,"phone_files","view_image"))
     }
     @Test fun imageApprovalIsSingleUseAndBoundToScopeAndComputer(){
-        Client.connected=true
+        Client.linkState=LinkState.CONNECTED
         Client.peer="pc-A"
         try{
             fun ticket()=JSONObject(PhoneVision.queue("primary","ref","jpeg")).getString("visionTicket")

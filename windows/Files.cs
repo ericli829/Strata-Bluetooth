@@ -79,6 +79,8 @@ sealed class Files(Dictionary<string,string> roots)
         e.Meta.cl==i.cl&&e.Meta.ch==i.ch&&(e.Dir||e.Meta.Size==i.Size&&e.Meta.Time==i.Time);
     static string Revision(Entry e)=>Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(
         $"{e.Path}|{e.Meta.volume}|{e.Meta.indexHi}|{e.Meta.indexLo}|{e.Meta.cl}|{e.Meta.ch}|{e.Meta.Time}|{e.Meta.Size}")));
+    // Detached jobs need the approved paths for screenshot validation, never the link's tickets.
+    internal Files SnapshotScope()=>new(new Dictionary<string,string>(roots,roots.Comparer));
     public string[] SharedPaths()=>roots.Values.Where(r=>r.Length<=256&&Directory.Exists(r)).ToArray();
     public bool FullRead(){
         var drives=DriveInfo.GetDrives().Where(d=>d.DriveType==DriveType.Fixed&&d.IsReady).ToArray();

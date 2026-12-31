@@ -116,7 +116,7 @@ partial class Strata {
     }
     internal async Task RunAgent(byte[] data,Func<string,Task> emit,CancellationToken ct,Func<byte[],Task> phone,
         Func<Task> mcp,Func<string,Task> thought,Action<string>? trace,Func<string,Task<string>> screenshot,
-        Func<string,object,byte[],Task> send,ContextCache? cache,PythonRequests python,string request=""){
+        Func<string,object,byte[],Task> send,ContextCache? cache,PythonRequests python,string request="",CancellationToken pythonRevoked=default){
         var body=JsonNode.Parse(data)!.AsObject();
         bool modern=body["desktopAgent"]?.GetValue<bool>()==true;
         if(!modern && ContextLength==0){
@@ -235,7 +235,7 @@ partial class Strata {
                 }
                 if(calls.Count==0)return;
                 var batch=calls.Select(c=>JsonNode.Parse(c)!.AsObject()).ToArray();
-                if(lease==0 || Environment.TickCount64>=until || !python.Available || batch.Any(x=>x["name"]?.ToString()!="pc_system_python")){
+                if(lease==0 || pythonRevoked.IsCancellationRequested || Environment.TickCount64>=until || !python.Available || batch.Any(x=>x["name"]?.ToString()!="pc_system_python")){
                     foreach(var call in calls)await phone(call);
                     return;
                 }
@@ -246,8 +246,14 @@ partial class Strata {
                 for(int i=0;i<calls.Count;i++){
                     ct.ThrowIfCancellationRequested();
                     var call=batch[i];
-                    var result=Environment.TickCount64>=until ? """{"error":"授权已过期，未执行，请等待手机批准"}""" :
-                        await python.RunGranted(calls[i],ct);
+                    using var grant=CancellationTokenSource.CreateLinkedTokenSource(ct,pythonRevoked);
+                    string result;
+                    try{
+                        result=Environment.TickCount64>=until ? """{"error":"授权已过期，未执行，请等待手机批准"}""" :
+                            await python.RunGranted(calls[i],grant.Token);
+                    }catch(Exception)when(pythonRevoked.IsCancellationRequested && !ct.IsCancellationRequested){
+                        result="""{"error":"用户已撤销 Python 授权，执行已取消。可能已有部分副作用，请勿自动重试。"}""";
+                    }
                     trace?.Invoke("desktop_python_result");
                     var toolId=call["id"]!.ToString();
                     raw.Add(new JsonObject{["role"]="tool",["tool_call_id"]=toolId,["content"]=result});

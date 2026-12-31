@@ -38,9 +38,37 @@ static class LinkTests
         protected override void Dispose(bool disposing){stopped.TrySetResult();base.Dispose(disposing);}
     }
     static void Assert(bool b){if(!b)throw new InvalidDataException("Unexpected protocol result");}
+    static async Task HeadlessTest(CancellationToken ct){
+        var runtime=new AgentRuntime(_=>{});
+        var mock=new Upstream{Mode=3};
+        using var admission=new CancellationTokenSource();
+        AgentRuntime.Turn turn;
+        using(var api=new Strata(18500,"",_=>{},mock)){
+            await api.Models(ct);
+            var input="""{"model":"test","desktopAgent":true,"messages":[{"role":"user","content":"question"}]}"""u8.ToArray();
+            turn=runtime.Submit("local",input,api,new Files(new()),admission.Token);
+            admission.Cancel();
+        }
+        runtime.RevokePython("previous");
+        Assert(!turn.PythonRevoked.IsCancellationRequested);
+        runtime.RevokePython("local");
+        Assert(turn.PythonRevoked.IsCancellationRequested && !turn.Token.IsCancellationRequested);
+        mock.Release.TrySetResult();
+        await turn.Ended.WaitAsync(ct);
+        var frames=new List<string>();
+        await runtime.Resume("local").Forward(0,(op,_,data)=>{
+            frames.Add(op+Encoding.UTF8.GetString(data));return Task.CompletedTask;
+        },ct);
+        Assert(frames.SequenceEqual(["chat.accepted","chat.deltaone","chat.deltatwo","done"]));
+        Assert(mock.Posts==1 && runtime.Active=="");
+        runtime.Confirm("local",frames.Count);
+        Assert(AgentRuntime.FailureCode(new IOException("TRANSFER_BUSY"),ct)=="TRANSFER_BUSY");
+        Assert(AgentRuntime.FailureCode(new UnauthorizedAccessException(),ct)=="ACCESS_DENIED");
+        Console.WriteLine("PASS agent without a transport, detached API lifetime, scoped Python revocation and replay");
+    }
     static async Task StopTest(string root,CancellationToken ct){
         var events=new System.Collections.Concurrent.ConcurrentQueue<string>();
-        var store=new Deliveries(events.Enqueue);
+        var store=new AgentRuntime(events.Enqueue);
         store.Contexts.Bind(Path.Combine(root,"cache"),"test",events.Enqueue);
         var mock=new Upstream();
         using var api=new Strata(18500,"",_=>{},mock);
@@ -93,7 +121,7 @@ static class LinkTests
     }
     static async Task ResumeTest(CancellationToken ct){
         var events=new System.Collections.Concurrent.ConcurrentQueue<string>();
-        var store=new Deliveries(events.Enqueue);
+        var store=new AgentRuntime(events.Enqueue);
         var mock=new Upstream{Mode=3};
         using var api=new Strata(18500,"",_=>{},mock);
         await api.Models(ct);
@@ -106,12 +134,17 @@ static class LinkTests
             var wire=new Wire(phone,phone);
             var session=new Session(new Wire(server,server),api,new Files(new()),null,store).Run(ct);
             await wire.Send("hello","h",0,new{resume=true},[],ct);
-            Assert((await wire.Read(ct)).args.GetProperty("resume").GetBoolean());
+            var hello=await wire.Read(ct);
+            Assert(hello.args.GetProperty("resume").GetBoolean());
+            Assert(hello.args.GetProperty("replay").GetProperty("desktopAgent").GetBoolean());
             if(!reconnect){
                 await wire.Send("chat.start","turn1",0,new{},"""{"model":"test","messages":[{"role":"user","content":"question"}]}"""u8.ToArray(),ct);
                 Assert((await wire.Read(ct)).op=="chat.accepted");
                 Assert(Encoding.UTF8.GetString((await wire.Read(ct)).body)=="one");
             }else{
+                mock.Mode=2;
+                await wire.Send("models.list","offline",0,new{},[],ct);
+                Assert((await wire.Read(ct)).args.GetProperty("code").GetString()=="UPSTREAM_UNAVAILABLE");
                 await wire.Send("chat.resume","turn1",0,new{next=2},[],ct);
                 var tail=await wire.Read(ct);
                 Assert(tail.seq==0 && Encoding.UTF8.GetString(tail.body)=="two");
@@ -164,6 +197,7 @@ static class LinkTests
     public static async Task Run(string root){
         using var timeout=new CancellationTokenSource(TimeSpan.FromSeconds(8));
         var ct=timeout.Token;
+        await HeadlessTest(ct);
         await StopTest(root,ct);
         await ResumeTest(ct);
         var name=Guid.NewGuid().ToString("N");
