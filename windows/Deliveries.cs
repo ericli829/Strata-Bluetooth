@@ -4,10 +4,12 @@ sealed class Deliveries(Action<string> report){
     internal sealed record Part(string Op,object Args,byte[] Data);
     internal sealed class Turn(string id,Action<string> report){
         readonly List<Part> parts=new();
-        readonly CancellationTokenSource stop=new(TimeSpan.FromMinutes(10));
+        readonly CancellationTokenSource stop=new(TimeSpan.FromMinutes(30));
         TaskCompletionSource changed=new(TaskCreationOptions.RunContinuationsAsynchronously);
         int bytes;
         public CancellationToken Token=>stop.Token;
+        readonly TaskCompletionSource ended=new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public Task Ended=>ended.Task;
         DateTime until=DateTime.MaxValue;
         public DateTime Until {get{lock(parts)return until;}}
         public bool Finished=>Until!=DateTime.MaxValue;
@@ -21,8 +23,9 @@ sealed class Deliveries(Action<string> report){
                 if(!terminal && (bytes>8*1024*1024 || parts.Count>=65536))throw new IOException("OUTPUT_LIMIT");
                 parts.Add(new(op,args,data));
                 if(terminal){
-                    until=DateTime.UtcNow.AddMinutes(10);
-                    Status(op=="done"?"待手机确认":"生成失败");
+                    until=DateTime.UtcNow.AddMinutes(30);
+                    ended.TrySetResult();
+                    Status(stop.IsCancellationRequested?"已停止":op=="done"?"待手机确认":"生成失败");
                 }
                 changed.TrySetResult();
                 changed=new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -53,6 +56,32 @@ sealed class Deliveries(Action<string> report){
             }
         }
     }
+    readonly HashSet<string> cancelled=new();
+    public string Active {
+        get{ lock(turns)return turns.FirstOrDefault(t=>!t.Value.Finished).Key??""; }
+    }
+    public void StopRunning(){
+        var id=Active;
+        if(id!="")_=Stop(id);
+    }
+    // Detached streams survive a broken link, but a stop always targets one exact request.
+    public async Task<bool> Stop(string id){
+        Turn? t;
+        lock(turns)if(!turns.TryGetValue(id,out t))return true;
+        if(!t.Finished){
+            t.Status("停止中");
+            t.Cancel();
+            try{await t.Ended.WaitAsync(TimeSpan.FromSeconds(4));}
+            catch(TimeoutException){return false;}
+        }
+        lock(turns)if(turns.TryGetValue(id,out var current) && current==t){
+            turns.Remove(id);
+            if(cancelled.Count>=64)cancelled.Remove(cancelled.First());
+            cancelled.Add(id);
+        }
+        return true;
+    }
+    public readonly ContextCache Contexts=new();
     readonly Dictionary<string,Turn> turns=new();
     public void Expire(){
         lock(turns){
@@ -62,10 +91,11 @@ sealed class Deliveries(Action<string> report){
             }
         }
     }
-    public Turn Start(string id){
+    public Turn Start(string id,CancellationToken ct=default){
         lock(turns){
+            ct.ThrowIfCancellationRequested();
             Expire();
-            if(turns.ContainsKey(id)||turns.Values.Any(t=>!t.Finished))throw new IOException("TURN_BUSY");
+            if(cancelled.Contains(id)||turns.ContainsKey(id)||turns.Values.Any(t=>!t.Finished))throw new IOException("TURN_BUSY");
             if(turns.Count>=4)turns.Remove(turns.MinBy(p=>p.Value.Until).Key);
             var t=turns[id]=new(id,report);
             t.Status("已接收请求");
@@ -75,14 +105,14 @@ sealed class Deliveries(Action<string> report){
     }
     public Turn Resume(string id){
         lock(turns){
+            if(cancelled.Contains(id))throw new IOException("CANCELLED");
             if(!turns.TryGetValue(id,out var t)||t.Until<DateTime.UtcNow)throw new IOException("RESUME_MISSING");
             t.Status("正在续传");
             return t;
         }
     }
     public void Confirm(string id,int count){
-        lock(turns)if(turns.TryGetValue(id,out var t)&&t.Confirm(count))turns.Remove(id);
+        lock(turns)if(turns.TryGetValue(id,out var t)&&t.Confirm(count)){turns.Remove(id);Contexts.Confirm(id);}
     }
-    public void Cancel(string id){lock(turns)if(turns.Remove(id,out var t)){t.Cancel();t.Status("已取消");}}
-    public void Clear(){lock(turns){foreach(var t in turns.Values)t.Cancel();turns.Clear();}}
+    public void Clear(){lock(turns){Contexts.Clear();cancelled.Clear();foreach(var t in turns.Values)t.Cancel();turns.Clear();}}
 }

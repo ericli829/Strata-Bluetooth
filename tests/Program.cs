@@ -2,6 +2,53 @@ using System.Text.Json;
 using System.Text;
 using System.Security.Cryptography;
 using System.Net;
+if(args is ["--cancel-smoke",var cancelPort]){
+    var cred=new Windows.Security.Credentials.PasswordVault().Retrieve("StrataBluetooth","local");
+    cred.RetrievePassword();
+    using var deadline=new CancellationTokenSource(TimeSpan.FromSeconds(16));
+    using var service=new Strata(int.Parse(cancelPort),cred.Password,_=>{});
+    var model=(await service.Models(deadline.Token)).First();
+    byte[] Request(string prompt)=>JsonSerializer.SerializeToUtf8Bytes(new{model,effort="off",strata_mcp=false,max_tokens=256,
+        messages=new[]{new{role="user",content=prompt}}});
+    using var stopSmoke=CancellationTokenSource.CreateLinkedTokenSource(deadline.Token);
+    bool began=false;
+    try{
+        await service.Chat(Request("Count from 1 to 400, separated by spaces."),part=>{
+            began=true;stopSmoke.Cancel();return Task.CompletedTask;
+        },stopSmoke.Token);
+    }catch(Exception)when(began && stopSmoke.IsCancellationRequested && !deadline.IsCancellationRequested){}
+    if(!began)throw new Exception("Did not receive output");
+    var answer=new StringBuilder();
+    await service.Chat(Request("Reply only OK."),part=>{answer.Append(part);return Task.CompletedTask;},deadline.Token);
+    if(!answer.ToString().Contains("OK"))throw new Exception("No answer after stopSmoke");
+    Console.WriteLine("PASS local SSE cancelled after output and subsequent request received OK");
+    return;
+}
+if(args is ["--context-smoke",var portStr]){
+    var cred=new Windows.Security.Credentials.PasswordVault().Retrieve("StrataBluetooth","local");
+    cred.RetrievePassword();
+    using var deadline=new CancellationTokenSource(TimeSpan.FromSeconds(14));
+    var hostPath=portStr=="host"?(string?)Microsoft.Win32.Registry.GetValue(@"HKEY_CURRENT_USER\Software\StrataBluetooth","HostExecutable",null):null;
+    using var service=hostPath==null?new Strata(int.Parse(portStr),cred.Password,_=>{}):
+        new Strata(0,cred.Password,_=>{},resolve:()=>HostPort.Resolve(hostPath),hostExecutable:hostPath);
+    var model=(await service.Models(deadline.Token)).First();
+    var payload=JsonSerializer.SerializeToUtf8Bytes(new{model,max_tokens=24,strata_mcp=false,effort="off",temperature=0,
+        messages=new[]{new{role="user",content="Reply only OK."}}});
+    var count=await service.Measure(System.Text.Json.Nodes.JsonNode.Parse(payload)!.AsObject(),deadline.Token);
+    var sample=System.Text.Json.Nodes.JsonNode.Parse("""
+        {"model":"unused","effort":"medium","messages":[{"role":"user","content":"sample"},
+        {"role":"assistant","content":"","tool_calls":[{"id":"test","type":"function","function":{"name":"pc_system_python","arguments":"{}"}}]},
+        {"role":"tool","tool_call_id":"test","content":"712"}],"tools":[{"type":"function","function":{"name":"pc_system_python","parameters":{"type":"object"}}}]}
+        """)!.AsObject();
+    sample["model"]=model;
+    sample["messages"]![2]!["content"]=new string('a',90000);
+    Console.WriteLine("Long tool input count "+await service.Measure(sample,deadline.Token));
+    Strata.Usage? stats=null;
+    await service.Chat(payload,part=>Task.CompletedTask,deadline.Token,usage:s=>stats=s);
+    if(count<=0||stats==null||stats.prompt<=0||stats.completion<=0)throw new Exception("No usage");
+    Console.WriteLine($"PASS context={service.ContextLength} preflight={count} prompt={stats.prompt} generated={stats.completion} cached={stats.cached}");
+    return;
+}
 if(args is ["--regression"]){await ToolRegression.Run();return;}
 if(args is ["--route",var scenario,var image]){await MediaRoute.Run(scenario,image);return;}
 if(args is ["--prompts",var promptFile,var filter]){await PromptTests.Run(promptFile,filter);return;}
@@ -173,8 +220,30 @@ try{
     var privateStore=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"StrataBluetooth","EdgeProfiles");
     Check(Files.Protected(privateStore)&&Files.Protected(Path.Combine(privateStore,"x.com","test")));
     Check(!Files.Protected(privateStore+"-unrelated"));
-    Console.WriteLine("PASS private browser directory excluded from Bridge");
+    Check(Files.Protected(Path.Combine(Path.GetDirectoryName(privateStore)!,"Contexts","private.ctx")));
+    Console.WriteLine("PASS private browser and context directories excluded from Bridge");
     {
+        var py=new PythonRequests();
+        if(py.Available){
+            var code="print('手机审批')";
+            var digest=Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(code)));
+            JsonElement Offer(string source){
+                var offered=py.Offer(JsonSerializer.SerializeToUtf8Bytes(new{id="demo",name="pc_system_python",input=JsonSerializer.Serialize(new{code=source})}));
+                return JsonSerializer.Deserialize<JsonElement>(JsonSerializer.Deserialize<JsonElement>(offered).GetProperty("input").GetString()!);
+            }
+            string PythonTicket()=>Offer(code).GetProperty("proposal").GetString()!;
+            var cwd=Offer(code).GetProperty("workspace").GetString()!;
+            var ticketId=PythonTicket();
+            Check(ticketId.Length==32);
+            Check(Offer("print(1)\u202E").GetProperty("proposal").GetString()=="");
+            await Reject(()=>new PythonRequests().Confirm(ticketId,cwd,digest,ct));
+            await Reject(()=>py.Confirm(PythonTicket(),cwd+"x",digest,ct));
+            await Reject(()=>py.Confirm(PythonTicket(),cwd,"wrong",ct));
+            var pyResult=J(await py.Confirm(ticketId,cwd,digest,ct));
+            Check(pyResult.GetProperty("exit").GetInt32()==0 && pyResult.GetProperty("stdout").GetString()!.Trim()=="手机审批");
+            await Reject(()=>py.Confirm(ticketId,cwd,digest,ct));
+            Console.WriteLine("PASS phone Python approval, Unicode, tamper, session and replay rejection");
+        }
         var requests=new WriteRequests();
         string target=Path.Combine(root,"说明.txt");
         string body="单次批准";
@@ -288,7 +357,7 @@ try{
     await Reject(()=>another.Download(Ticket(id),"r",(_,_)=>Task.CompletedTask,ct));
     Check(another.Reads==0);
     Console.WriteLine("PASS expired ticket reclamation and cross-session denial");
-    await LinkTests.Run(root);
+    await LinkTests.Run(root);await AgentTests.Run();
 }finally{Directory.Delete(root,true);}
 
 class Fragments:MemoryStream{

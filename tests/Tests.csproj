@@ -5,6 +5,6 @@
 <ImplicitUsings>enable</ImplicitUsings>
 <Nullable>enable</Nullable>
 </PropertyGroup>
-<ItemGroup><Compile Include="../windows/*.cs" Exclude="../windows/Program.cs"/></ItemGroup>
+<ItemGroup><FrameworkReference Include="Microsoft.WindowsDesktop.App" /><Compile Include="../windows/*.cs" Exclude="../windows/Program.cs"/></ItemGroup>
 </Project>
 

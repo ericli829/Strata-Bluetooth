@@ -327,6 +327,17 @@ class ChatVM(
     fun handleMessageSend(content: List<UIMessagePart>,answer: Boolean = true) {
         if (content.isEmptyInputMessage()) return
 
+        val command=(content.singleOrNull() as? UIMessagePart.Text)?.text?.trim()
+        if(answer && command!=null && currentChatModel.value?.id==local.strata.StrataProvider.model.id){
+            if(command=="/context"){
+                android.widget.Toast.makeText(context,local.strata.Client.contextReport(_conversationId.toString()),android.widget.Toast.LENGTH_LONG).show()
+                return
+            }
+            if(command=="/compact" || command.startsWith("/compact ")){
+                handleCompressContext(command.removePrefix("/compact").trim(),0)
+                return
+            }
+        }
         chatService.sendMessage(_conversationId, content, answer)
     }
 

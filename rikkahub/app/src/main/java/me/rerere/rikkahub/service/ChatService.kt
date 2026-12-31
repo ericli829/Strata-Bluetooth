@@ -686,7 +686,7 @@ class ChatService(
 
                         // Only continue generation when all pending tools are handled
                         if (!updated.isAwaitingToolApproval) {
-                            runTurn(session)
+                            runTurn(session, continuingApproval = true)
                         }
 
                         _generationDoneFlow.emit(conversationId)
@@ -710,8 +710,11 @@ class ChatService(
      * 开了自动压缩时，工具执行完发现上下文占用达到阈值就在这里压缩，之后的步骤写进检查点后面新的一条回复。
      * 失败时报告错误、暂停消息队列并返回 [TurnResult.Failed]；取消时直接抛出。
      */
-    private suspend fun runTurn(session: ConversationSession, regenerateNodeId: Uuid? = null): TurnResult {
+    private suspend fun runTurn(session: ConversationSession, regenerateNodeId: Uuid? = null, continuingApproval: Boolean = false): TurnResult {
         val conversationId = session.id
+        val taskKey = conversationId.toString()
+        if (!continuingApproval) local.strata.PythonPolicy.finish(taskKey)
+        var awaitingApproval = false
         // 先清理上一轮状态；确定历史后，仅为真正的续写恢复消息 ID。
         session.replyMessageId.value = null
         // 生成开始前失败时通知只用来取消 Live Update，用不到发送者名称
@@ -834,6 +837,7 @@ class ChatService(
                 sessionManager.launchWithSession(conversationId) { generateSuggestion(conversationId) }
                 if (turn.assistant.enableMemory) memoryConsolidationScheduler.onTurnFinished(session.state.value)
             }
+            awaitingApproval = reason is AgentFinishReason.AwaitingApproval
             return TurnResult.Finished(reason)
         } catch (e: CancellationException) {
             appEventBus.tryEmit(AppEvent.ChatGenerationEnded(conversationId, senderName, null))
@@ -874,6 +878,8 @@ class ChatService(
                 title = context.getString(R.string.error_title_generation)
             )
             return TurnResult.Failed
+        } finally {
+            if (!awaitingApproval) local.strata.PythonPolicy.finish(taskKey)
         }
     }
 
@@ -1100,6 +1106,7 @@ class ChatService(
 
     private fun reachesAutoCompressThreshold(model: Model, contextTokens: Int?): Boolean {
         val settings = settingsStore.settingsFlow.value
+        if (model.id == local.strata.StrataProvider.model.id && local.strata.Client.desktopAgent) return false
         if (!settings.enableAutoCompress || contextTokens == null || model.contextLength <= 0) return false
         return contextTokens >= model.contextLength * settings.autoCompressThreshold
     }
@@ -1564,6 +1571,8 @@ class ChatService(
 
     // 不清理会话缓存
     suspend fun stopGeneration(conversationId: Uuid) {
+        local.strata.Client.stopConversation(conversationId.toString())
+        local.strata.PythonPolicy.finish(conversationId.toString())
         val session = sessionManager.get(conversationId) ?: return
         val jobs = synchronized(session) {
             session.inbox.pause()

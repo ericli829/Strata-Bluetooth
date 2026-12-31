@@ -7,6 +7,8 @@ import android.os.SystemClock
 import android.os.PowerManager
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import java.util.UUID
 import java.util.concurrent.Executors
 
@@ -50,10 +52,10 @@ class Link:Service(){
         val wake=getSystemService(PowerManager::class.java).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK,"Strata:reply")
         wake.setReferenceCounted(false)
         val awake=launch {
-            Client.generating.collectLatest { active ->
-                if(active)try {
+            combine(Client.generating,PythonPolicy.busy){stream,python->stream || python}.distinctUntilChanged().collectLatest { active ->
+                if(active){
                     while(isActive){wake.acquire(30000L);delay(20000L)}
-                } finally { if(wake.isHeld)wake.release() }
+                } else { delay(5000);if(wake.isHeld)wake.release() }
             }
         }
         val monitor=launch{
@@ -73,7 +75,7 @@ class Link:Service(){
                 wire.send("hello",args=org.json.JSONObject().put("resume",true))
                 val hello = wire.read()
                 require(hello.op=="hello")
-                withContext(Dispatchers.Main){ Client.peer=addr; Client.ready(wire,hello.args.optBoolean("phoneTools"),hello.args.optBoolean("chatImages"),hello.args.optBoolean("resume")){s.close()};onReady() }
+                withContext(Dispatchers.Main){ Client.peer=addr; Client.ready(wire,hello.args.optBoolean("phoneTools"),hello.args.optBoolean("chatImages"),hello.args.optBoolean("resume"),hello.args.optBoolean("stopAck"),hello.args.optString("activeTurn")){s.close()};onReady() }
                 while(isActive){
                     val frame=wire.read()
                     withContext(Dispatchers.Main){
@@ -82,7 +84,7 @@ class Link:Service(){
                     }
                 }
             }
-        }finally{ monitor.cancel();awake.cancel();s.close() }
+        }finally{ monitor.cancel();awake.cancel();if(wake.isHeld)wake.release();s.close() }
     }
     override fun onDestroy(){scope.cancel();socket?.close();Client.lost();super.onDestroy()}
 }

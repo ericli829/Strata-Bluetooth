@@ -13,7 +13,7 @@ src = Path(__file__).resolve().parent
 dest = Path(os.environ["LOCALAPPDATA"]) / "StrataBluetooth" / "toolkit"
 dest.mkdir(parents=True, exist_ok=True)
 os.chdir(dest)
-for item in ("package.json", "server.mjs", "browser.mjs", "web.mjs", "edge-profile.mjs", "disk-files.mjs", "workspace-files.mjs", "search.py", "verify.py"):
+for item in ("package.json", "server.mjs", "browser.mjs", "web.mjs", "edge-profile.mjs", "disk-files.mjs", "media.mjs", "media.py", "workspace-files.mjs", "search.py", "verify.py"):
     shutil.copy2(src / item, dest / item)
 if (src / "package-lock.json").exists():
     shutil.copy2(src / "package-lock.json", dest / "package-lock.json")
@@ -56,6 +56,13 @@ subprocess.run([sys.executable, "-I", "-c",
                 "import sys,runpy;sys.path.insert(0,sys.argv.pop(1));runpy.run_module('pip',run_name='__main__')",
                 str(wheel), "--isolated", "--disable-pip-version-check", "install", "--target", str(dest/"packages"),
                 "--upgrade", "--only-binary=:all:", "--no-input", "ddgs==9.16.1"], check=True)
+import json
+subprocess.run([sys.executable, "-I", "-c",
+                "import sys,runpy;sys.path.insert(0,sys.argv.pop(1));runpy.run_module('pip',run_name='__main__')",
+                str(wheel), "--isolated", "--disable-pip-version-check", "install", "--target", str(dest/"media-packages"),
+                "--upgrade", "--only-binary=:all:", "--no-input", "pillow==13.0.0", "av==18.0.0",
+                "pillow-heif==1.9.0", "pillow-jxl-plugin==1.3.8", "packaging==25.0", "resvg-py==0.6.0"], check=True)
+(dest/"media-runtime.json").write_text(json.dumps(dict(image=sys.executable,video=sys.executable)),encoding="utf-8")
 print("Dependencies ready", flush=True)
 subprocess.run([sys.executable, "-I", "-u", "verify.py"], check=True)
 print("STAGING PASSED", flush=True)

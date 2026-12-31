@@ -16,6 +16,25 @@ object Client {
     var model by mutableStateOf("")
     var mcp by mutableStateOf(false)
         private set
+    var desktopAgent by mutableStateOf(false)
+    var contextWindow by mutableIntStateOf(0)
+    var contextStatus by mutableStateOf("")
+    private var contextPeer=""
+    private val contextResults=mutableStateMapOf<String,String>()
+    fun contextReport(session:String)=contextResults[session] ?: if(contextWindow>0)"窗口 $contextWindow · 暂无本对话用量" else "暂未取得电脑上下文信息"
+    fun usage(session:String,stats:JSONObject){
+        val prompt=stats.optInt("prompt")
+        val completion=stats.optInt("completion")
+        val cached=stats.optInt("cached")
+        val limit=stats.optInt("window")
+        if(limit>0)contextWindow=limit
+        val percent=if(limit>0)" / $limit · "+((prompt+completion)*100L/limit)+"%" else ""
+        val report="最近请求 "+(prompt+completion)+percent+" · 输入 $prompt · 输出 $completion · 缓存 $cached"
+        contextResults[session]=report
+        contextStatus=report
+    }
+    var pythonMaxSeconds=20
+    var systemPython by mutableStateOf(false)
     var writeRequests by mutableStateOf(false)
     fun saveMcpPreference(enabled:Boolean) {
         if(!connected || !toolsSupported || peer.isBlank())return
@@ -32,10 +51,69 @@ object Client {
     private var wire: Wire? = null
     private var close: () -> Unit = {}
     private val writer = Executors.newSingleThreadExecutor()
-    private data class Turn(val request:String,val output:Channel<Frame>,val device:String,val resume:Boolean,var next:Int=0)
+    private data class Turn(val request:String,val output:Channel<Frame>,val device:String,val resume:Boolean,val conversation:String,var next:Int=0,val tools:MutableList<Frame> = mutableListOf())
+    private var restoring:String?=null
     private var supportsResume=false
     internal val generating=kotlinx.coroutines.flow.MutableStateFlow(false)
     private val cancelled=linkedMapOf<String,String>()
+    private var stopAck=false
+    internal var remoteTurn by mutableStateOf("")
+        private set
+    private fun persistStops(device:String){
+        if(device.isBlank() || !::app.isInitialized)return
+        app.getSharedPreferences("strata-peers",0).edit()
+            .putStringSet("stops:$device",cancelled.filterValues{it==device}.keys.toSet()).apply()
+    }
+    private fun transmitStop(target:String){
+        if(stopAck)send("chat.stop",args=JSONObject().put("target",target))
+        else {
+            send("cancel",target)
+            cancelled.remove(target)
+            persistStops(peer)
+        }
+    }
+    private fun requestStop(target:String,device:String){
+        cancelled[target]=device
+        persistStops(device)
+        if(connected && peer==device)transmitStop(target)
+    }
+    private fun stopTurn(t:Turn){
+        turn=null
+        restoring=null
+        generating.value=false
+        mark(t,if(!connected)"停止待重连确认" else if(stopAck)"正在停止电脑任务" else "已请求停止 · 未确认")
+        if(!stopAck && remoteTurn==t.request)remoteTurn=""
+        t.output.cancel(kotlinx.coroutines.CancellationException("用户已停止"))
+        if(t.resume)requestStop(t.request,t.device)
+        else if(connected && peer==t.device)send("cancel",t.request)
+    }
+    @Synchronized fun stopConversation(conversation:String){
+        turn?.takeIf{conversation.isNotBlank() && it.conversation==conversation}?.let(::stopTurn)
+    }
+    @Synchronized fun stopRemote(target:String){
+        if(!connected || target.isBlank() || target!=remoteTurn)return
+        val local=turn
+        if(local!=null && local.request==target)stopTurn(local)
+        else requestStop(target,peer)
+    }
+    @Synchronized private fun control(f:Frame):Boolean {
+        if(f.args.has("activeTurn") && f.args.optString("code")!="CANCELLED")remoteTurn=f.args.optString("activeTurn")
+        if(f.op=="pong" && stopAck){
+            cancelled.filterValues{it==peer}.keys.forEach(::transmitStop)
+        }
+        if(f.op!="done" || !f.args.has("stopTarget"))return false
+        val target=f.args.optString("stopTarget")
+        if(cancelled[target]!=peer)return true
+        val stopped=f.args.optBoolean("stopped")
+        if(stopped){
+            cancelled.remove(target)
+            persistStops(peer)
+        }
+        val state=if(stopped)"电脑任务已结束 · 未收全" else "等待电脑停止 · 将重试"
+        if(target in receipts)receipts[target]=state
+        if(turn==null && (remoteTurn=="" || remoteTurn==target))delivery=target.take(8)+" · "+state
+        return true
+    }
     internal var delivery by mutableStateOf("")
     private val receipts=mutableStateMapOf<String,String>()
     private val order=mutableStateListOf<String>()
@@ -65,8 +143,14 @@ object Client {
     fun send(op: String, r: String = id(), args: JSONObject = JSONObject()) =
         submit { it.send(op, r, args) }
 
-    @Synchronized fun ready(w: Wire, supportsTools: Boolean = true, images: Boolean = false, resume:Boolean=false, stop: () -> Unit) {
+    @Synchronized fun ready(w: Wire, supportsTools: Boolean = true, images: Boolean = false, resume:Boolean=false, stopAck:Boolean=false, activeTurn:String="", stop: () -> Unit) {
         supportsResume=resume
+        this.stopAck=resume && stopAck
+        remoteTurn=activeTurn
+        if(contextPeer!=peer){
+            contextResults.clear()
+            contextPeer=peer
+        }
         chatImages = images
         wire = w
         close = stop
@@ -74,26 +158,25 @@ object Client {
         if(peer.isNotBlank()){
             val prefs=app.getSharedPreferences("strata-peers",0)
             prefs.edit().putString("default",peer).apply()
+            prefs.getStringSet("stops:$peer",emptySet()).orEmpty().forEach{cancelled[it]=peer}
             mcp=shouldRequestMcp(supportsTools,if(prefs.contains("mcp:$peer")) prefs.getBoolean("mcp:$peer",true) else null)
         }
         connected = true
         status = "蓝牙已连接"
         info = "查询模型中"
         if(resume){
-            for(request in cancelled.filterValues{it==peer}.keys){
-                send("cancel",request)
-                cancelled.remove(request)
-            }
+            cancelled.filterValues{it==peer}.keys.forEach(::transmitStop)
         }
-        send("models.list")
+        val modelsRequest=id()
+        send("models.list",modelsRequest)
         // Idempotent replay covers a link loss immediately after the final frame.
         if(resume)confirmations.forEach { (request,ack) ->
             if(ack.first==peer)send("chat.received",request,JSONObject().put("count",ack.second))
         }
         turn?.let { t ->
             if(t.resume && resume && t.device==peer){
-                mark(t,"已重连 · 从第 "+(t.next+1)+" 帧继续")
-                send("chat.resume",t.request,JSONObject().put("next",t.next))
+                mark(t,"已重连 · 等待电脑能力恢复")
+                restoring=modelsRequest
             }else fail(t,"电脑已更换或不支持续传")
         }
     }
@@ -103,10 +186,16 @@ object Client {
         turn=null
     }
     @Synchronized fun lost(reconnecting:Boolean=false) {
+        restoring=null
         PhoneVision.clear()
         Attachments.disconnect()
         roots=null
         canRequestAccess=false
+        desktopAgent=false
+        contextWindow=0
+        contextStatus=""
+        remoteTurn=""
+        systemPython=false
         writeRequests=false
         pcFullRead=false
         peer=""
@@ -120,12 +209,18 @@ object Client {
         status = "蓝牙断开"
         info = ""
         turn?.let { t ->
+            // The Bridge emits a contiguous tool batch just before done. A partial batch
+            // owns tokens for a dead session; rewind only those uncommitted frames.
+            t.next-=t.tools.size
+            t.tools.clear()
             if(reconnecting && t.resume)mark(t,"连接中断 · 等待续传 "+t.next+" 帧已收")
             else fail(t,"蓝牙断开 · 回复未确认，未重复提交")
         }
         Downloads.clear()
     }
     private fun errorText(code: String) = when (code) {
+        "CONTEXT_FULL" -> "上下文接近上限，无法安全拆分，请手动压缩或缩小单条输入"
+        "COMPACT_FAILED" -> "电脑压缩失败，已保留原记录，请使用 /compact"
         "RESUME_MISSING" -> "电脑无此回复或缓存已过期，未重新执行"
         "TURN_BUSY" -> "电脑仍在生成上一轮回复"
         "OUTPUT_LIMIT" -> "电脑回复超过缓存上限"
@@ -136,9 +231,9 @@ object Client {
         else -> "请求失败 · $code"
     }
 
-    fun stream(payload: ByteArray) = flow {
+    fun stream(payload: ByteArray,conversation:String="") = flow {
         require(payload.size <= 4194304) { "消息历史超过 4 MiB" }
-        val t = Turn(id(), Channel(128),peer,supportsResume)
+        val t = Turn(id(), Channel(128),peer,supportsResume,conversation)
         synchronized(this@Client) {
             check(connected && model.isNotBlank()) { "请先连接电脑并加载模型" }
             check(turn == null) { "已有回答正在生成" }
@@ -163,33 +258,43 @@ object Client {
         } finally {
             synchronized(this@Client) {
                 if(turn==null || turn===t)generating.value=false
-                if (turn === t) {
-                    mark(t,"已停止 · 未收全")
-                    turn = null
-                    if(connected && peer==t.device)send("cancel",t.request)
-                    else if(t.resume){
-                        cancelled[t.request]=t.device
-                        if(cancelled.size>4)cancelled.remove(cancelled.keys.first())
-                    }
-                }
+                if(turn===t)stopTurn(t)
                 t.output.cancel()
             }
         }
     }
 
     suspend fun receive(f: Frame) {
+        if(control(f))return
         if (Attachments.accept(f)) return
         if (PcImages.accept(f)) return
         val error = if (f.op == "error") errorText(f.args.optString("code")) else null
-        if (error != null) info = error
+        if (error != null && f.args.optString("code")!="CANCELLED") info = error
         if (f.args.optBoolean("accessRequested")) info="已发送请求，请在电脑托盘确认并重新连接"
         if(f.args.has("fullRead"))pcFullRead=f.args.optBoolean("fullRead")
         if (f.args.has("models")) {
+            desktopAgent=f.args.optBoolean("desktopAgent")
+            contextWindow=f.args.optInt("contextWindow")
+            pythonMaxSeconds=f.args.optInt("pythonMaxSeconds",20)
+            systemPython=f.args.optBoolean("systemPython")
             writeRequests=f.args.optBoolean("writeRequests")
             canRequestAccess=f.args.optBoolean("canRequestAccess")
             roots=f.args.optJSONArray("attachmentRoots")?.let { a-> List(a.length()){ a.getString(it) } }
             model = f.args.getJSONArray("models").optString(0)
             info = if (model.isEmpty()) "未加载模型" else ""
+        }
+        if(f.request==restoring && f.op in listOf("done","error")){
+            restoring=null
+            synchronized(this){
+                turn?.let { t ->
+                    if(error!=null || model.isBlank())fail(t,error?:"重连后模型不可用")
+                    else {
+                        mark(t,"已重连 · 从第 "+(t.next+1)+" 帧继续")
+                        send("chat.resume",t.request,JSONObject().put("next",t.next))
+                    }
+                }
+            }
+            return
         }
         val t = synchronized(this) { turn?.takeIf { it.request == f.request } }
         if (t == null) {
@@ -197,10 +302,27 @@ object Client {
             return
         }
         t.next++
+        if(f.op=="done"){
+            try { for(call in t.tools)t.output.send(call) }
+            catch(_:kotlinx.coroutines.CancellationException){return}
+            t.tools.clear()
+        }
         when (f.op) {
-            "chat.accepted" -> mark(t,"电脑已收 · 等待回复")
+            "chat.accepted" -> { remoteTurn=t.request;mark(t,"电脑已收 · 等待回复") }
             "chat.mcp" -> info = "Strata 正在使用电脑 MCP"
-            "chat.delta", "chat.reasoning", "chat.tool" -> try {
+            "chat.recovered" -> contextStatus="已从电脑缓存续接未送达的历史"
+            "chat.context" -> contextStatus=when(f.args.optString("state")){
+                "compacting" -> "电脑正在压缩上下文"
+                "compacted" -> "电脑压缩完成 · 预估 "+f.args.optInt("measured")+" tokens（未计 MCP）"
+                else -> "电脑压缩失败，保留原记录"
+            }
+            "chat.usage","chat.executed","chat.result" -> try { t.output.send(f) }
+                catch(_:kotlinx.coroutines.CancellationException){return}
+            "chat.tool" -> {
+                check(t.tools.size<32)
+                t.tools.add(f)
+            }
+            "chat.delta", "chat.reasoning" -> try {
                 if(receipts[t.request]!="接收中")mark(t,"接收中")
                 val shot=if(f.op=="chat.delta")f.args.optJSONObject("screenshot") else null
                 if(shot==null)t.output.send(f)
@@ -214,7 +336,14 @@ object Client {
             }
             "done", "error" -> synchronized(this) {
                 if (info == "Strata 正在使用电脑 MCP") info = "电脑 MCP 已调用"
-                if (turn === t) turn = null
+                if(turn!==t)return
+                turn=null
+                if(remoteTurn==t.request)remoteTurn=""
+                if(f.args.optString("code")=="CANCELLED"){
+                    mark(t,"电脑已停止 · 未收全")
+                    t.output.cancel(kotlinx.coroutines.CancellationException("电脑任务已停止"))
+                    return
+                }
                 if(error!=null)mark(t,"未完成 · "+error)
                 else mark(t,"已收到末帧 · 处理中")
                 t.output.close(error?.let { IllegalStateException(it) })

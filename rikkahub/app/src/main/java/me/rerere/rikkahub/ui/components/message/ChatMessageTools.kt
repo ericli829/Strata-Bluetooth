@@ -194,6 +194,8 @@ fun ChainOfThoughtScope.ChatMessageToolStep(
     var showDenyDialog by remember { mutableStateOf(false) }
     // 文本样式的步骤内容默认收起
     var expanded by remember { mutableStateOf(style == ChainOfThoughtStyle.CARD) }
+    val isPython = tool.toolName=="pc_system_python"
+    var reviewPython by remember(tool.toolCallId,tool.input){mutableStateOf(false)}
     val isPending = tool.isPending
     val isDenied = tool.approvalState is ToolApprovalState.Denied
     // 执行出错（含被拒绝）时输出是带 error 字段的 JSON，见 AgentLoop 的 errorOutput
@@ -245,7 +247,7 @@ fun ChainOfThoughtScope.ChatMessageToolStep(
         },
         label = {
             Text(
-                text = if(tool.toolName=="pc_request_write") "电脑 · 单次新建文本文件" else mcpServer?.toolDisplayName(tool.toolName) ?: renderer.title(context),
+                text = if(isPython) "电脑 · 审核系统 Python 代码" else if(tool.toolName=="pc_request_write") "电脑 · 单次新建文本文件" else mcpServer?.toolDisplayName(tool.toolName) ?: renderer.title(context),
                 style = stepLabelTextStyle,
                 color = stepLabelColor(failed = failed),
                 modifier = Modifier.shimmer(isLoading = loading),
@@ -269,7 +271,7 @@ fun ChainOfThoughtScope.ChatMessageToolStep(
                         )
                     }
                     FilledTonalIconButton(
-                        onClick = { onToolApproval(tool.toolCallId, true, "") },
+                        onClick = { if(isPython)reviewPython=true else onToolApproval(tool.toolCallId, true, "") },
                         modifier = Modifier.size(28.dp),
                     ) {
                         Icon(
@@ -334,6 +336,34 @@ fun ChainOfThoughtScope.ChatMessageToolStep(
         },
     )
 
+    if(reviewPython && isPending && onToolApproval!=null){
+        val proposal=runCatching{org.json.JSONObject(tool.input)}.getOrNull()
+        val valid=proposal?.optString("proposal")?.matches(Regex("[0-9a-f]{32}"))==true
+        var scope by remember(tool.input){mutableStateOf(local.strata.PythonPolicy.mode())}
+        AlertDialog(onDismissRequest={reviewPython=false},title={Text("系统 Python 授权")},
+            text={
+                Column {
+                    androidx.compose.foundation.lazy.LazyColumn(Modifier.weight(1f,false)){
+                        item { Text("可联网、修改文件和启动程序。除仅本次外，后续不同代码也可免确认执行。") }
+                        item { Text("工作目录："+proposal?.optString("workspace")+" · "+(proposal?.optInt("timeout_seconds",20)?:20)+" 秒") }
+                        item { Text(if(valid)proposal?.optString("code").orEmpty() else "申请无效，请拒绝。",fontFamily=FontFamily.Monospace) }
+                    }
+                    local.strata.PythonMode.entries.filter{it!=local.strata.PythonMode.BLOCK}.chunked(2).forEach { pair ->
+                        Row { pair.forEach { m ->
+                            androidx.compose.material3.FilterChip(selected=scope==m,onClick={scope=m},label={Text(m.label)})
+                        } }
+                    }
+                    Text(when(scope){
+                        local.strata.PythonMode.TASK -> "本轮结束、停止或 30 分钟后失效"
+                        local.strata.PythonMode.TIMED -> "此电脑所有会话，30 分钟内有效"
+                        local.strata.PythonMode.ALWAYS -> "此电脑所有会话，直到手动撤销"
+                        else -> "仅执行上方代码一次"
+                    })
+                }
+            },
+            confirmButton={TextButton(enabled=valid && scope!=local.strata.PythonMode.BLOCK,onClick={reviewPython=false;local.strata.PythonPolicy.choose(proposal?.optString("proposal").orEmpty(),scope);onToolApproval(tool.toolCallId,true,"")}){Text("批准 · "+scope.label)}},
+            dismissButton={TextButton(onClick={reviewPython=false;onToolApproval(tool.toolCallId,false,"拒绝运行系统 Python")}){Text("拒绝")}})
+    }
     if (showDenyDialog && onToolApproval != null) {
         ToolDenyReasonDialog(
             onDismiss = { showDenyDialog = false },

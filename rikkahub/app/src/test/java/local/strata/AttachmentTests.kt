@@ -28,6 +28,32 @@ class AttachmentTests {
         assertTrue(shouldRequestMcp(true,true))
         assertFalse(shouldRequestMcp(false,true))
     }
+    @Test fun pythonLeasesExpireAndStayScoped(){
+        val leases=PythonLeases()
+        val task=PythonMode.TASK
+        assertFalse(leases.allowed("a","one",task,0))
+        leases.grant("a","one",task,0)
+        assertTrue(leases.allowed("a","one",task,1))
+        assertEquals(1799999L,leases.remaining("a","one",task,1))
+        assertEquals(0L,leases.remaining("a","other",task,1))
+        assertEquals(0L,leases.remaining("a","one",PythonMode.BLOCK,1))
+        assertFalse(leases.allowed("b","one",task,1))
+        assertFalse(leases.allowed("a","two",task,1))
+        assertFalse(leases.allowed("a","one",PythonMode.BLOCK,1))
+        assertFalse(leases.allowed("a","one",PythonMode.ONCE,1))
+        assertFalse(leases.allowed("a","one",task,1800000L))
+        leases.finish("one")
+        assertFalse(leases.allowed("a","one",task,1))
+        leases.grant("a","one",PythonMode.TIMED,0)
+        assertTrue(leases.allowed("a","two",PythonMode.TIMED,9))
+        assertFalse(leases.allowed("a","two",PythonMode.TIMED,1800000L))
+        leases.revoke("a")
+        assertFalse(leases.allowed("a","two",PythonMode.TIMED,9))
+        assertTrue(leases.allowed("a","two",PythonMode.ALWAYS,9))
+    }
+    @Test fun globalAutoAloneDoesNotGrantSystemPython(){
+        Approval.entries.forEach { assertTrue(askBefore(it,"pc_system_python",null)) }
+    }
     @Test fun newTextRequiresExplicitApprovalEvenInAutoMode(){
         Approval.entries.forEach { assertTrue(askBefore(it,"pc_request_write",null)) }
     }

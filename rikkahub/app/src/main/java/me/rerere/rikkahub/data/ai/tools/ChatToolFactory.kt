@@ -47,10 +47,11 @@ class ChatToolFactory(
     private val workspaceRepository: WorkspaceRepository,
     private val backgroundShellManager: BackgroundShellManager,
 ) {
-    fun phoneTools(assistant: Assistant): List<Tool> =
+    fun phoneTools(assistant: Assistant, task:String): List<Tool> =
         buildList<Tool> {
             addAll(localTools.getTools(assistant.localTools).filter { it.name in local.strata.StrataProvider.allowed })
             if (local.strata.Client.chatImages) addAll(local.strata.phoneFileTools(context))
+            if (local.strata.Client.systemPython && local.strata.Client.mcp && local.strata.PythonPolicy.mode()!=local.strata.PythonMode.BLOCK) add(local.strata.systemPythonTool(task))
             if (local.strata.Client.writeRequests && local.strata.Client.mcp) add(local.strata.pcWriteTool())
             if (local.strata.Client.roots?.isNotEmpty() == true) add(local.strata.pcFileTool(context))
         }.map { tool ->
@@ -61,7 +62,8 @@ class ChatToolFactory(
                     "view_image" -> "phone_image"
                     else -> tool.name
                 }
-                local.strata.askBefore(local.strata.Policy.mode(context, key), tool.name, action)
+                if(tool.name=="pc_system_python") !local.strata.PythonPolicy.allowed(task)
+                else local.strata.askBefore(local.strata.Policy.mode(context, key), tool.name, action)
             })
         }
 

@@ -10,6 +10,7 @@ static class LinkTests
     {
         public readonly TaskCompletionSource Release=new(TaskCreationOptions.RunContinuationsAsynchronously);
         public int Posts;
+        public bool Recovered;
         public int Mode;
         public readonly TaskCompletionSource Stopped = new(TaskCreationOptions.RunContinuationsAsynchronously);
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request,CancellationToken ct){
@@ -20,6 +21,10 @@ static class LinkTests
             Posts++;
             if(Mode==3)return new(HttpStatusCode.OK){Content=new StreamContent(new SplitStream(Release.Task))};
             var body=await request.Content!.ReadAsStringAsync(ct);
+            if(body.Contains("followup")){
+                var rows=System.Text.Json.JsonSerializer.Deserialize<System.Text.Json.JsonElement>(body).GetProperty("messages");
+                Recovered=rows.GetArrayLength()==3 && rows[1].GetProperty("content").GetString()=="第一段🙂";
+            }
             if(body.Contains("private.bin")||!body.Contains("question"))throw new InvalidDataException();
             return new(HttpStatusCode.OK){Content=new StreamContent(new Pending(Stopped))};
         }
@@ -33,6 +38,59 @@ static class LinkTests
         protected override void Dispose(bool disposing){stopped.TrySetResult();base.Dispose(disposing);}
     }
     static void Assert(bool b){if(!b)throw new InvalidDataException("Unexpected protocol result");}
+    static async Task StopTest(string root,CancellationToken ct){
+        var events=new System.Collections.Concurrent.ConcurrentQueue<string>();
+        var store=new Deliveries(events.Enqueue);
+        store.Contexts.Bind(Path.Combine(root,"cache"),"test",events.Enqueue);
+        var mock=new Upstream();
+        using var api=new Strata(18500,"",_=>{},mock);
+        await api.Models(ct);
+        var name=Guid.NewGuid().ToString("N");
+        using var server=new NamedPipeServerStream(name,PipeDirection.InOut,1,PipeTransmissionMode.Byte,PipeOptions.Asynchronous|PipeOptions.CurrentUserOnly);
+        using var phone=new NamedPipeClientStream(".",name,PipeDirection.InOut,PipeOptions.Asynchronous);
+        var wait=server.WaitForConnectionAsync(ct);
+        await phone.ConnectAsync(ct);await wait;
+        var wire=new Wire(phone,phone);
+        var session=new Session(new Wire(server,server),api,new Files(new()),null,store).Run(ct);
+        await wire.Send("hello","h",0,new{resume=true},[],ct);
+        Assert((await wire.Read(ct)).args.GetProperty("stopAck").GetBoolean());
+        async Task Start(string id){
+            var first="""{"model":"test","desktopAgent":true,"conversation":"fd02dd31-bf65-42da-9ab6-b8c738c3b3f9","messages":[{"role":"user","content":"question"}]}""";
+            if(id=="legacy")first=first.Replace("]}",""" ,{"role":"user","content":"followup"}]}""");
+            await wire.Send("chat.start",id,0,new{},Encoding.UTF8.GetBytes(first),ct);
+            Assert((await wire.Read(ct)).op=="chat.accepted");
+            if(id=="legacy")Assert((await wire.Read(ct)).op=="chat.recovered");
+            Assert((await wire.Read(ct)).op=="chat.delta");
+            Assert(store.Active==id);
+        }
+        await Start("a");
+        await wire.Send("chat.stop","stop1",0,new{target="a"},[],ct);
+        Frame[] replies=[await wire.Read(ct),await wire.Read(ct)];
+        Assert(replies.Single(f=>f.request=="a").args.GetProperty("code").GetString()=="CANCELLED");
+        Assert(replies.Single(f=>f.request=="stop1").args.GetProperty("stopped").GetBoolean());
+        await mock.Stopped.Task.WaitAsync(ct);
+        Assert(store.Active=="" && events.Any(x=>x.Contains("已停止")) && !events.Any(x=>x.Contains("生成失败")));
+        try{store.Resume("a");throw new Exception("stopped request was replayed");}
+        catch(IOException e)when(e.Message=="CANCELLED"){}
+        await Start("legacy");
+        Assert(mock.Recovered);
+        await wire.Send("cancel","legacy",0,new{},[],ct);
+        Assert((await wire.Read(ct)).op=="error");
+        await Start("desktop");
+        Assert(await store.Stop("desktop"));
+        Assert((await wire.Read(ct)).args.GetProperty("code").GetString()=="CANCELLED");
+        mock.Mode=3;
+        await Start("next");
+        await wire.Send("chat.stop","again",0,new{target="a"},[],ct);
+        Assert((await wire.Read(ct)).args.GetProperty("activeTurn").GetString()=="next");
+        mock.Release.TrySetResult();
+        Assert(Encoding.UTF8.GetString((await wire.Read(ct)).body)=="two");
+        Assert((await wire.Read(ct)).op=="done");
+        Assert(mock.Posts==4 && store.Active=="");
+        phone.Dispose();
+        try{await session;}catch(IOException){}
+        Console.WriteLine("PASS stop ACK, upstream cancellation, legacy stop, desktop stop, stale stop and next turn");
+    }
     static async Task ResumeTest(CancellationToken ct){
         var events=new System.Collections.Concurrent.ConcurrentQueue<string>();
         var store=new Deliveries(events.Enqueue);
@@ -59,6 +117,25 @@ static class LinkTests
                 Assert(tail.seq==0 && Encoding.UTF8.GetString(tail.body)=="two");
                 Assert((await wire.Read(ct)).op=="done");
                 await wire.Send("chat.received","turn1",0,new{count=4},[],ct);
+                // Replay a buffered batch after the proposing link is gone.
+                var batch=store.Start("batch");
+                var raw=System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(new{id="write",name="pc_request_write",input="""{"path":"C:/test.txt","content":"ok"}"""});
+                await batch.Append("chat.tool",new{},raw);
+                await batch.Append("chat.tool",new{},raw);
+                await batch.Append("done",new{},[]);
+                await wire.Send("chat.resume","batch",0,new{next=1},[],ct);
+                string? prior=null;
+                for(int i=0;i<2;i++){
+                    var call=await wire.Read(ct);
+                    Assert(call.op=="chat.tool" && call.seq==i);
+                    var input=System.Text.Json.JsonSerializer.Deserialize<System.Text.Json.JsonElement>(call.body).GetProperty("input").GetString()!;
+                    var key=System.Text.Json.JsonSerializer.Deserialize<System.Text.Json.JsonElement>(input).GetProperty("proposal").GetString();
+                    Assert(key?.Length==32 && key!=prior);
+                    prior=key;
+                }
+                Assert((await wire.Read(ct)).op=="done");
+                await wire.Send("chat.received","batch",0,new{count=4},[],ct);
+                Console.WriteLine("PASS resumed batch issued independent fresh session proposals");
                 await wire.Send("chat.resume","unknown",0,new{next=0},[],ct);
                 Assert((await wire.Read(ct)).args.GetProperty("code").GetString()=="RESUME_MISSING");
             }
@@ -87,6 +164,7 @@ static class LinkTests
     public static async Task Run(string root){
         using var timeout=new CancellationTokenSource(TimeSpan.FromSeconds(8));
         var ct=timeout.Token;
+        await StopTest(root,ct);
         await ResumeTest(ct);
         var name=Guid.NewGuid().ToString("N");
         using var server=new NamedPipeServerStream(name,PipeDirection.InOut,1,PipeTransmissionMode.Byte,PipeOptions.Asynchronous|PipeOptions.CurrentUserOnly);

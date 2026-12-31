@@ -15,7 +15,7 @@ val LocalPictures = staticCompositionLocalOf<Map<String, String>> { emptyMap() }
 
 object StrataProvider : Provider<ProviderSetting.OpenAI> {
     val allowed = setOf("get_time_info","ask_user","chart_display","eval_javascript","clipboard_tool",
-        "text_to_speech","get_screen_time","calendar_query","calendar_create","phone_files","pc_files","pc_request_write")
+        "text_to_speech","get_screen_time","calendar_query","calendar_create","phone_files","pc_files","pc_request_write","pc_system_python")
     val providerId = Uuid.parse("bcca0ff8-a0ef-48fd-b4fb-e74cbe712071")
     val model = Model(
         id = Uuid.parse("b7055fb4-39f9-4042-a88a-0d80ed76cf08"),
@@ -23,13 +23,13 @@ object StrataProvider : Provider<ProviderSetting.OpenAI> {
         displayName = "Strata 蓝牙",
         inputModalities = listOf(Modality.TEXT, Modality.IMAGE),
         abilities = listOf(ModelAbility.TOOL, ModelAbility.REASONING),
-        contextLength = 78000,
+        contextLength = 0,
     )
     val settings = ProviderSetting.OpenAI(
         id = providerId, name = "Strata 蓝牙", models = listOf(model),
         baseUrl = "https://strata.invalid/v1", builtIn = true,
     )
-    override suspend fun listModels(providerSetting: ProviderSetting.OpenAI) = listOf(model)
+    override suspend fun listModels(providerSetting: ProviderSetting.OpenAI) = listOf(model.copy(contextLength=Client.contextWindow))
 
     fun documents(messages: List<UIMessage>): Map<String,UIMessagePart.Document> = buildMap {
         messages.filter { it.role==MessageRole.USER }.forEach { m ->
@@ -72,7 +72,7 @@ object StrataProvider : Provider<ProviderSetting.OpenAI> {
         val refs = pictures(messages)
         val history = JSONArray()
         val docs=documents(messages)
-        val enabled = params.tools.filter { it.name in allowed && Client.toolsSupported && (it.name!="pc_request_write" || Client.writeRequests && Client.mcp) }
+        val enabled = params.tools.filter { it.name in allowed && Client.toolsSupported && (it.name!="pc_system_python" || Client.systemPython && Client.mcp && PythonPolicy.mode()!=PythonMode.BLOCK) && (it.name!="pc_request_write" || Client.writeRequests && Client.mcp) }
         history.put(JSONObject().put("role","system").put("content",environment(enabled.map{it.name})))
         val userMessages = messages.filter { it.role == MessageRole.USER }
         val currentCount = userMessages.lastOrNull()?.parts?.count { it is UIMessagePart.Image } ?: 0
@@ -144,13 +144,20 @@ object StrataProvider : Provider<ProviderSetting.OpenAI> {
                 }
             })
         }
-        request.put("strata_mcp",Client.mcp && Client.toolsSupported)
+        val session=params.sessionId.orEmpty()
+        if(Client.desktopAgent){
+            request.put("desktopAgent",true).put("conversation",session)
+            if(enabled.any{it.name=="pc_system_python"} && session.isNotBlank())
+                request.put("pythonLeaseMs",PythonPolicy.lease(session))
+        }
+        request.put("strata_mcp",Client.mcp && Client.toolsSupported && params.sessionId!=null)
         request.put("effort",params.reasoningLevel.effort.takeIf { it in setOf("low","medium","high") } ?: "off")
         params.temperature?.let { request.put("temperature",it.coerceIn(0f,2f).toDouble()) }
         params.maxTokens?.let { if (it > 0) request.put("max_tokens",it.coerceAtMost(32768)) }
         var part = ""
         var key = ""
         var usedTool = false
+        var executed:JSONObject?=null
         suspend fun finishPart() {
             when (part) {
                 "chat.delta" -> emit(StreamChunk.TextEnd(key))
@@ -158,8 +165,29 @@ object StrataProvider : Provider<ProviderSetting.OpenAI> {
             }
             part = ""
         }
-        Client.stream(request.toString().toByteArray()).collect { frame ->
+        Client.stream(request.toString().toByteArray(),session).collect { frame ->
             val text = frame.data.decodeToString()
+            if(frame.op=="chat.usage"){
+                val a=frame.args
+                Client.usage(session,a)
+                val prompt=a.optInt("prompt")
+                val completion=a.optInt("completion")
+                emit(StreamChunk.Usage(me.rerere.ai.core.TokenUsage(prompt,completion,a.optInt("cached"),prompt+completion)))
+                return@collect
+            }
+            if(frame.op=="chat.executed"){executed=JSONObject(text);return@collect}
+            if(frame.op=="chat.result"){
+                finishPart()
+                val call=requireNotNull(executed)
+                val callId=call.getString("id")
+                require(callId==frame.args.getString("toolId") && call.getString("name")=="pc_system_python")
+                emit(StreamChunk.ToolCallStart(callId,"pc_system_python"))
+                emit(StreamChunk.ToolCallDelta(callId,inputDelta=call.getString("input")))
+                emit(StreamChunk.ToolCallEnd(callId))
+                emit(StreamChunk.ToolCallOutput(callId,text))
+                executed=null
+                return@collect
+            }
             if (part != frame.op) {
                 finishPart()
                 key = id()
@@ -198,7 +226,7 @@ object StrataProvider : Provider<ProviderSetting.OpenAI> {
             val assistant = JSONObject().put("role","assistant").put("content",content.toString())
             if (pending.isNotEmpty()) assistant.put("tool_calls",JSONArray().apply {
                 pending.forEach { t ->
-                    val arguments=if(t.toolName=="pc_request_write") JSONObject(t.input).apply { remove("proposal") }.toString() else t.input.ifBlank { "{}" }
+                    val arguments=if(t.toolName=="pc_system_python") JSONObject(t.input).apply{remove("proposal");remove("workspace")}.toString() else if(t.toolName=="pc_request_write") JSONObject(t.input).apply { remove("proposal") }.toString() else t.input.ifBlank { "{}" }
                     put(JSONObject().put("id",t.toolCallId).put("type","function").put("function",
                         JSONObject().put("name",t.toolName).put("arguments",arguments)))
                 }

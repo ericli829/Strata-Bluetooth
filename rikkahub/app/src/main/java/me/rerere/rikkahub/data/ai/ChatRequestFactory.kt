@@ -117,7 +117,7 @@ class ChatRequestFactory(
             workspaceCwd = conversation.workspaceCwd,
             memories = if (assistant.enableMemory) memoryRepository.getFiles(assistant.memoryId) else emptyList(),
             tools = if (provider.id == local.strata.StrataProvider.providerId) {
-                chatToolFactory.phoneTools(assistant)
+                chatToolFactory.phoneTools(assistant,conversation.id.toString())
             } else chatToolFactory.createTools(
                 settings = settings,
                 assistant = assistant,
@@ -217,7 +217,9 @@ class ChatRequestFactory(
                 providerSetting = turn.providerSetting,
                 messages = requestMessages + UIMessage.user(compressPrompt),
                 // 助手的输出上限是给聊天回复定的，结构化摘要写不完会被截断；max_tokens 不属于请求前缀，改了不影响缓存
-                params = params.copy(maxTokens = null),
+                params = if(turn.model.id==local.strata.StrataProvider.model.id)
+                    params.copy(maxTokens=null,tools=emptyList(),sessionId=null)
+                else params.copy(maxTokens = null),
             )
         }
         val summary = result.message.compressionSummaryOrNull()

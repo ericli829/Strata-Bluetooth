@@ -5,7 +5,7 @@ sealed class PhoneTools
 {
     static readonly HashSet<string> Allowed=[
         "get_time_info","ask_user","chart_display","eval_javascript","clipboard_tool",
-        "text_to_speech","get_screen_time","calendar_query","calendar_create","phone_files","pc_files","pc_request_write"];
+        "text_to_speech","get_screen_time","calendar_query","calendar_create","phone_files","pc_files","pc_request_write","pc_system_python"];
     public readonly List<object> Definitions=[];
     readonly HashSet<string> names=[];
     public bool CanReferencePcFiles=>names.Contains("pc_files");

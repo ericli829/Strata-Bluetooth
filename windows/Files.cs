@@ -26,9 +26,12 @@ sealed class Files(Dictionary<string,string> roots)
     public Func<long> Now=()=>Environment.TickCount64;
     static string Id()=>Guid.NewGuid().ToString("N");
     internal static bool Protected(string path){
-        var profiles=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"StrataBluetooth","EdgeProfiles");
-        if(path.Equals(profiles,StringComparison.OrdinalIgnoreCase) ||
-           path.StartsWith(profiles+"\\",StringComparison.OrdinalIgnoreCase))return true;
+        var store=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"StrataBluetooth");
+        foreach(var name in new[]{"EdgeProfiles","Contexts"}){
+            var root=Path.Combine(store,name);
+            if(path.Equals(root,StringComparison.OrdinalIgnoreCase) ||
+               path.StartsWith(root+"\\",StringComparison.OrdinalIgnoreCase))return true;
+        }
         var windows=Environment.GetFolderPath(Environment.SpecialFolder.Windows);
         if(windows.Length>0 && (path.Equals(windows,StringComparison.OrdinalIgnoreCase) ||
            path.StartsWith(windows+"\\",StringComparison.OrdinalIgnoreCase)))return true;

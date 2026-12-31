@@ -33,6 +33,57 @@ class LinkTest {
         assertEquals("after", history.getJSONObject(2).getString("content"))
     }
 
+    @Test fun stopSurvivesDisconnectAndAllowsNextTurn() = runBlocking {
+        val before=ByteArrayOutputStream()
+        val after=ByteArrayOutputStream()
+        suspend fun awaitFrame(out:ByteArrayOutputStream,op:String):Frame=withTimeout(3000){
+            var found:Frame?=null
+            while(found==null){
+                val input=ByteArrayInputStream(out.toByteArray())
+                val reader=Wire(input,ByteArrayOutputStream())
+                runCatching {
+                    while(input.available()>0){
+                        val f=reader.read()
+                        if(f.op==op)found=f
+                    }
+                }
+                if(found==null)delay(10)
+            }
+            requireNotNull(found)
+        }
+        fun ready(out:ByteArrayOutputStream)=Client.ready(Wire(InputStream.nullInputStream(),out),resume=true,stopAck=true){}
+        suspend fun models()=Client.receive(Frame("done","models",JSONObject("""{"models":["test"]}"""),byteArrayOf()))
+        ready(before)
+        try {
+            models()
+            val first=launch(start=CoroutineStart.UNDISPATCHED){Client.stream("a".encodeToByteArray(),"one").collect{}}
+            val old=awaitFrame(before,"chat.commit").request
+            Client.stopConversation("other")
+            assertTrue(Client.generating.value)
+            Client.stopConversation("one")
+            assertEquals(old,awaitFrame(before,"chat.stop").args.getString("target"))
+            first.join()
+            assertFalse(Client.generating.value)
+            Client.lost(reconnecting=true)
+            ready(after)
+            val retry=awaitFrame(after,"chat.stop")
+            assertEquals(old,retry.args.getString("target"))
+            assertFalse(after.toString("UTF-8").contains("chat.resume"))
+            models()
+            val second=launch(start=CoroutineStart.UNDISPATCHED){Client.stream("b".encodeToByteArray(),"one").collect{}}
+            val next=awaitFrame(after,"chat.commit").request
+            Client.receive(Frame("done",retry.request,JSONObject().put("stopped",true).put("stopTarget",old).put("activeTurn",next),byteArrayOf()))
+            assertEquals(next,Client.remoteTurn)
+            Client.receive(Frame("error",old,JSONObject().put("code","CANCELLED"),byteArrayOf()))
+            assertTrue(second.isActive)
+            Client.receive(Frame("done",next,JSONObject(),byteArrayOf()))
+            second.join()
+            assertFalse(Client.generating.value)
+            assertTrue(Client.delivery.contains("已收全"))
+            assertEquals("",Client.remoteTurn)
+        } finally {Client.lost()}
+    }
+
     @Test fun resumeConsumesOnlyMissingFrames() = runBlocking {
         val first=ByteArrayOutputStream()
         val second=ByteArrayOutputStream()
@@ -50,10 +101,16 @@ class LinkTest {
             suspend fun push(op:String,text:String="")=Client.receive(Frame(op,request,JSONObject(),text.encodeToByteArray()))
             push("chat.accepted")
             push("chat.delta","前")
+            push("chat.tool","旧凭据")
             Client.lost(reconnecting=true)
             assertTrue(collector.isActive)
             Client.ready(Wire(InputStream.nullInputStream(),second),resume=true){}
-            push("chat.delta","后")
+            withTimeout(3000){while(!second.toString("UTF-8").contains("models.list"))delay(10)}
+            assertFalse(second.toString("UTF-8").contains("chat.resume"))
+            val models=Wire(ByteArrayInputStream(second.toByteArray()),ByteArrayOutputStream()).read()
+            Client.receive(Frame("done",models.request,JSONObject("""{"models":["test"],"systemPython":true}"""),byteArrayOf()))
+            assertTrue(Client.systemPython)
+            push("chat.tool","后")
             push("done")
             withTimeout(3000){collector.join();while(!second.toString("UTF-8").contains("chat.received"))delay(10)}
             assertEquals("前后",result.toString())

@@ -54,6 +54,27 @@ static class HostPort
             }
             owners.IntersectWith(DesktopChildren(executable));
             if(owners.Count!=1)throw new HttpRequestException();
+            var ports=Listeners(owners);
+            if(ports.Count==1)return ports[0];
+        }catch(Exception e)when(e is not HttpRequestException){throw new HttpRequestException("Host unavailable",e);}
+        throw new HttpRequestException("Host unavailable");
+    }
+    public static bool IsNative(string executable,int port){
+        var engine=Path.GetFullPath(Path.Combine(Path.GetDirectoryName(executable)!,"..","control","python","python.exe"));
+        var owners=new HashSet<int>();
+        using var current=Process.GetCurrentProcess();
+        foreach(var p in Process.GetProcessesByName("python")){
+            using(p){
+                try{
+                    if(p.SessionId==current.SessionId && string.Equals(p.MainModule?.FileName,engine,StringComparison.OrdinalIgnoreCase))
+                        owners.Add(p.Id);
+                }catch(System.ComponentModel.Win32Exception){}
+                catch(InvalidOperationException){}
+            }
+        }
+        return owners.Count>0 && Listeners(owners).Contains(port);
+    }
+    static List<int> Listeners(HashSet<int> owners){
             int length=0;
             // AF_INET, TCP_TABLE_OWNER_PID_LISTENER. Each row has six DWORDs.
             for(int i=0;i<4;i++){
@@ -69,10 +90,8 @@ static class HostPort
                         owners.Contains(BinaryPrimitives.ReadInt32LittleEndian(row[20..])))
                         ports.Add(BinaryPrimitives.ReadUInt16BigEndian(row[8..]));
                 }
-                if(ports.Count==1)return ports[0];
-                break;
+                return ports;
             }
-        }catch(Exception e)when(e is not HttpRequestException){throw new HttpRequestException("Host unavailable",e);}
-        throw new HttpRequestException("Host unavailable");
+            return [];
     }
 }

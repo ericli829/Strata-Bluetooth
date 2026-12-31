@@ -76,7 +76,9 @@ fun ChatMessageNerdLine(
 
     val stats = remember(message) { message.nerdStats(usage) }
     // 消息里的模型快照不带上下文窗口，只能从设置里按 ID 找；模型被删了就不显示窗口大小
-    val contextLength = remember(settings.providers, message.modelId) {
+    val contextLength = if(message.modelId==local.strata.StrataProvider.model.id)
+        local.strata.Client.contextWindow.takeIf { it>0 }
+    else remember(settings.providers, message.modelId) {
         settings.findModelById(message.modelId)?.contextLength?.takeIf { it > 0 }
     }
     var showDetails by rememberSaveable { mutableStateOf(false) }

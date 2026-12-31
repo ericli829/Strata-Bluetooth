@@ -12,6 +12,7 @@ class Session(Wire wire,Strata api,Files files,Action<string>? stage=null,Delive
     bool resumable;
     int accessRequested;
     readonly WriteRequests writes=new();
+    readonly PythonRequests python=new();
     readonly ConcurrentDictionary<string,(long offset,TaskCompletionSource ack)> pending=new();
     public async Task Run(CancellationToken ct){
         using var link=CancellationTokenSource.CreateLinkedTokenSource(ct);
@@ -25,6 +26,10 @@ class Session(Wire wire,Strata api,Files files,Action<string>? stage=null,Delive
                 string r=f.request;
                 if((seen.Count==0)!=(f.op=="hello")||seen.Count>100000)throw new InvalidDataException();
                 if(seen.Count==1)stage?.Invoke("ready");
+                if(f.op=="agent.revoke" && resumable){
+                    deliveries!.StopRunning();
+                    continue;
+                }
                 if(f.op=="chat.received" && resumable){
                     deliveries!.Confirm(r,f.args.GetProperty("count").GetInt32());
                     continue;
@@ -33,11 +38,23 @@ class Session(Wire wire,Strata api,Files files,Action<string>? stage=null,Delive
                     if(pending.TryGetValue(r,out var a)&&a.offset==f.args.GetProperty("offset").GetInt64())a.ack.TrySetResult();
                     continue;
                 }
+                if(f.op=="chat.stop" && resumable){
+                    if(!seen.Add(r)||f.seq!=0)throw new InvalidDataException();
+                    var target=f.args.GetProperty("target").GetString()!;
+                    if(target.Length is 0 or >64)throw new InvalidDataException();
+                    if(jobs.TryGetValue(target,out var owner)){
+                        lock(owner)if(jobs.ContainsKey(target))owner.Cancel();
+                    }
+                    var stopped=await deliveries!.Stop(target);
+                    stage?.Invoke(stopped?"chat_stop_confirmed":"chat_stop_pending");
+                    await wire.Send("done",r,0,new{stopTarget=target,stopped,activeTurn=deliveries.Active},[],token);
+                    continue;
+                }
                 if(f.op=="cancel"){
-                    if(resumable)deliveries!.Cancel(r);
                     if(jobs.TryGetValue(r,out var job)){
                         lock(job)if(jobs.ContainsKey(r))job.Cancel();
                     }
+                    if(resumable)await deliveries!.Stop(r);
                     if(assembling==r){assembling=null;parts.SetLength(0);await wire.Send("error",r,0,new{code="CANCELLED"},[],token);}
                     continue;
                 }
@@ -54,13 +71,13 @@ class Session(Wire wire,Strata api,Files files,Action<string>? stage=null,Delive
                 }else if(!seen.Add(r)||f.seq!=0)throw new InvalidDataException();
                 if(f.op is "ping" or "hello" or "echo"){
                     if(f.op=="hello")resumable=deliveries!=null && f.args.TryGetProperty("resume",out var cap) && cap.ValueKind==System.Text.Json.JsonValueKind.True;
-                    await wire.Send(f.op=="ping"?"pong":f.op,r,0,new{maxBlock=32768,phoneTools=true,chatImages=true,resume=resumable},f.body,token);
+                    await wire.Send(f.op=="ping"?"pong":f.op,r,0,new{maxBlock=32768,phoneTools=true,chatImages=true,resume=resumable,stopAck=resumable,activeTurn=deliveries?.Active??""},f.body,token);
                     if(f.op=="hello")stage?.Invoke("hello_sent");
                     continue;
                 }
                 var source=CancellationTokenSource.CreateLinkedTokenSource(token);
                 // Transfers have a per-block ACK timeout and a link heartbeat.
-                if(f.op!="file.confirm")source.CancelAfter(TimeSpan.FromMinutes(10));
+                if(f.op!="file.confirm")source.CancelAfter(TimeSpan.FromMinutes(f.op is "chat.start" or "chat.resume"?31:10));
                 if(jobs.Count>=8||!jobs.TryAdd(r,source))throw new InvalidDataException();
                 workers.RemoveAll(worker=>worker.IsCompleted);
                 workers.Add(Task.Run(async ()=>{
@@ -81,19 +98,28 @@ class Session(Wire wire,Strata api,Files files,Action<string>? stage=null,Delive
     }
     async Task Process(Frame f,CancellationToken ct,CancellationToken link,Deliveries.Turn? buffer=null){
         int seq=0;
-        Task Send(string op,object args,byte[]? data=null)=>buffer!=null?buffer.Append(op,args,data??[]):wire.Send(op,f.request,seq++,args,data??[],link);
+        // Keep raw calls in the reply cache. Mint one-use proposals only on the delivering link.
+        Task Send(string op,object args,byte[]? data=null){
+            if(buffer!=null)return buffer.Append(op,args,data??[]);
+            if(op=="chat.tool")data=python.Offer(writes.Offer(data!));
+            return wire.Send(op,f.request,seq++,args,data??[],link);
+        }
         object result=new{};
         try{
             var a=f.args;
             string Arg(string k)=>a.GetProperty(k).GetString()!;
             if(resumable && buffer==null && f.op is "chat.start" or "chat.resume"){
                 var fresh=f.op=="chat.start";
-                var turn=fresh?deliveries!.Start(f.request):deliveries!.Resume(f.request);
+                var turn=fresh?deliveries!.Start(f.request,ct):deliveries!.Resume(f.request);
                 if(fresh)_=Generate(f,turn);
                 await turn.Forward(fresh?0:a.GetProperty("next").GetInt32(),Send,ct);
                 return;
             }
             switch(f.op){
+                case "python.approve":
+                    result=await python.Confirm(Arg("proposal"),Arg("workspace"),Arg("sha256"),ct);
+                    stage?.Invoke("python_finished");
+                    break;
                 case "file.approveText":
                     result=writes.Confirm(Arg("proposal"),Arg("path"),Arg("sha256"),ct);
                     stage?.Invoke("approved_text_created");
@@ -127,7 +153,7 @@ class Session(Wire wire,Strata api,Files files,Action<string>? stage=null,Delive
                             await files.Download(Arg("ticket"),Arg("request"),Chunk,ct);
                     }finally{pending.TryRemove(f.request,out _);Volatile.Write(ref downloading,0);}
                     break;
-                case "models.list":result=new{models=await api.Models(ct),attachmentRoots=files.SharedPaths(),canRequestAccess=true,writeRequests=true,fullRead=files.FullRead()};break;
+                case "models.list":result=new{models=await api.Models(ct),activeTurn=deliveries?.Active??"",contextWindow=api.ContextLength,desktopAgent=true,attachmentRoots=files.SharedPaths(),canRequestAccess=true,writeRequests=true,systemPython=python.Available,pythonMaxSeconds=120,fullRead=files.FullRead()};break;
                 case "chat.start":
                     if(Interlocked.Exchange(ref chatting,1)!=0)throw new InvalidDataException();
                     try{
@@ -138,7 +164,7 @@ class Session(Wire wire,Strata api,Files files,Action<string>? stage=null,Delive
                             verifiedShot=null;
                             return Send("chat.delta",shot==null ? new{} : new{screenshot=shot},Encoding.UTF8.GetBytes(text));
                         }
-                        await api.Chat(f.body,Emit,ct,call=>{stage?.Invoke("phone_tool");return Send("chat.tool",new{},writes.Offer(call));},()=>Send("chat.mcp",new{}),thought=>Send("chat.reasoning",new{},Encoding.UTF8.GetBytes(thought)),stage,screenshot:receipt=>files.ScreenshotLink(receipt,ct,verified:meta=>verifiedShot=meta));
+                        await api.RunAgent(f.body,Emit,ct,call=>{stage?.Invoke("phone_tool");return Send("chat.tool",new{},call);},()=>Send("chat.mcp",new{}),thought=>Send("chat.reasoning",new{},Encoding.UTF8.GetBytes(thought)),stage,receipt=>files.ScreenshotLink(receipt,ct,verified:meta=>verifiedShot=meta),Send,deliveries?.Contexts,python,f.request);
                         stage?.Invoke("chat_done");
                     }
                     finally{Volatile.Write(ref chatting,0);}
@@ -149,12 +175,14 @@ class Session(Wire wire,Strata api,Files files,Action<string>? stage=null,Delive
         }catch(Exception e){
             var code=ct.IsCancellationRequested?"CANCELLED":e switch{
                 TimeoutException=>"LINK_LOST",
-                IOException{Message:"RESUME_MISSING" or "TURN_BUSY" or "OUTPUT_LIMIT"}=>e.Message,
+                IOException{Message:"COMPACT_FAILED" or "CONTEXT_FULL"}=>e.Message,
+                IOException{Message:"CANCELLED" or "RESUME_MISSING" or "TURN_BUSY" or "OUTPUT_LIMIT"}=>e.Message,
                 IOException{Message:"EXPIRED" or "STALE_FILE" or "ALREADY_EXISTS"}=>e.Message,
                 InvalidOperationException{Message:"AUTH_FAILED"}=>"AUTH_FAILED",
                 HttpRequestException or InvalidOperationException=>"UPSTREAM_UNAVAILABLE",
                 _=>"ACCESS_DENIED"};
-            await Send("error",new{code});return;
+            if(f.op is "chat.start" or "chat.resume")stage?.Invoke("chat_error "+code);
+            await Send("error",new{code,activeTurn=deliveries?.Active??""});return;
         }
         await Send("done",result);
     }

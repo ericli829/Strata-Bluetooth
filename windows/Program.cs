@@ -26,7 +26,7 @@ class Tray : ApplicationContext
     int Port => (int)(settings.GetValue("Port")??0);
     Strata CreateApi(Action<string> status){
         var path=settings.GetValue("HostExecutable") as string;
-        return new Strata(Port,Key(),status,resolve:path==null?null:()=>HostPort.Resolve(path));
+        return new Strata(Port,Key(),status,resolve:path==null?null:()=>HostPort.Resolve(path),hostExecutable:path);
     }
     string Key(){
         try{var c=new PasswordVault().Retrieve(Vault,"local");c.RetrievePassword();return c.Password;}
@@ -124,7 +124,14 @@ class Tray : ApplicationContext
             TraceStage("delivery "+text);
             if(!ui.IsDisposed)ui.BeginInvoke(()=>delivery.Text="消息 "+text);
         });
-        expiry.Tick+=(_,_)=>deliveries.Expire();
+        deliveries.Contexts.Bind(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            "StrataBluetooth","Contexts"),settings.GetValue("Device") as string??"",TraceStage);
+        menu.Items.Add("停止当前手机推理",null,async (_,_)=>{
+            var target=deliveries.Active;
+            if(target!="")await deliveries.Stop(target);
+        });
+        menu.Items.Add("清空手机对话上下文缓存",null,(_,_)=>deliveries.Contexts.Clear());
+        expiry.Tick+=(_,_)=>{deliveries.Expire();deliveries.Contexts.Prune();};
         expiry.Start();
         menu.Items.Add("检查 Strata 连接",null,async (_,_)=>{
             model.Text="正在查询本机模型…";
@@ -251,6 +258,8 @@ class Tray : ApplicationContext
                 settings.SetValue("Device",peer);
             if(peer!=settings.GetValue("Device") as string){TraceStage("binding_rejected");return;}
             TraceStage("bound");
+            deliveries.Contexts.Bind(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                "StrataBluetooth","Contexts"),peer,TraceStage);
             state.Text="已绑定，等待手机握手";
             var wire=new Wire(socket.InputStream.AsStreamForRead(),socket.OutputStream.AsStreamForWrite());
             using var api=CreateApi(name=>ui.BeginInvoke(()=>model.Text=name));

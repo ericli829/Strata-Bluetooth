@@ -13,7 +13,7 @@ import androidx.compose.ui.unit.dp
 
 internal enum class Approval(val label:String) { MANUAL("手动"), SMART("智能"), AUTO("自动") }
 
-internal fun askBefore(mode:Approval, tool:String, action:String?):Boolean = tool=="pc_request_write" || tool=="ask_user" || when(mode) {
+internal fun askBefore(mode:Approval, tool:String, action:String?):Boolean = tool=="pc_system_python" || tool=="pc_request_write" || tool=="ask_user" || when(mode) {
     Approval.MANUAL -> true
     Approval.AUTO -> false
     Approval.SMART -> when(tool) {
@@ -61,6 +61,7 @@ internal fun ApprovalButton(){
                 "eval_javascript" to "脚本","clipboard_tool" to "剪贴板","calendar_query" to "读取日历","calendar_create" to "写入日历",
                 "get_screen_time" to "使用时间","text_to_speech" to "朗读")
             if(Client.connected && Client.peer.isNotBlank()){
+                PythonSettings()
                 names["phone_image"]="手机看图 → 发往当前电脑"
                 names["transfer"]="电脑图片 → 手机"
             }

@@ -8,7 +8,7 @@ internal val LocalDocuments=staticCompositionLocalOf<Map<String,UIMessagePart.Do
 
 internal fun environment(enabled:List<String>):String {
     val ctx=Client.app
-    val mobile=enabled.filterNot { it=="pc_files" || it=="pc_request_write" }
+    val mobile=enabled.filterNot { it=="pc_system_python" || it=="pc_files" || it=="pc_request_write" }
     val scope=if("phone_files" in mobile) folder(ctx)?.let { if(it.toString()==FULL_SCOPE)"全部已授权共享存储，先列根目录，主存储用 primary/Download 等" else DocumentsContract.getTreeDocumentId(it) } else null
     val bridge=Client.roots
     val transfer=Policy.mode(ctx,"transfer").label
@@ -22,6 +22,7 @@ internal fun environment(enabled:List<String>):String {
         if("pc_files" in enabled)appendLine("pc_files 经手机向电脑 Bridge 查询共享元数据，审批="+Policy.mode(ctx,"pc_files").label+"。优先用它列共享目录。若 MCP 或 Everything 仅给出路径，调用 pc_files(path=Windows绝对路径) 取得 ref。无权限时说明需要调整共享。")
         if(Client.mcp && Client.toolsSupported)appendLine("电脑看图只用已声明的 disk__read_media_file(path=原图绝对路径)。仅展示使用 pc_files。两者都要时先取得 ref，再读图，最后结合回答。曾误用工作区工具时纠正前缀，不要复制图片。")
         else appendLine("电脑 MCP 未开启。如需让模型查看电脑图片，请用户在蓝牙栏开启电脑 MCP，开关按电脑保存。")
+        if("pc_system_python" in enabled)appendLine("pc_system_python(code) 运行 Windows 系统 Python，支持联网和已装库，手机策略为"+PythonPolicy.mode().label+"，按需等待批准，合并诊断，重试前检查已有结果。只提交可读源码，禁止混淆、泄露凭据或启动后台进程。"+(if(Client.pythonMaxSeconds>=120)"默认超时 60 秒，timeout_seconds 最长 120 秒。" else "当前 Bridge 超时 20 秒。")+"拒绝或未确认结果时停止。pc__python 仅用于离线计算。")
         if("pc_request_write" in enabled) appendLine("工作区外新建文本必须调用 pc_request_write(path,content)，手机逐次批准后由 Bridge 真正写入。ask_user 只提问，不能授权。只有工具回报 created 才表示成功，不要再调用 files__write_file 重试。")
         if(Client.chatImages){
             appendLine("图片、视频、文档、其他附件都用 Markdown 图片语法，在需要展示的正文位置单独一行写 ![文件名](原样复制的完整ref)。只用工具返回的 ref 或用户上传的 asset 标识，禁止编造标识或拼入路径。引用只展示卡片，不能声称已接收、已打开或已看到内容。")

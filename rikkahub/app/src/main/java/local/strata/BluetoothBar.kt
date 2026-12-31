@@ -97,6 +97,11 @@ fun BluetoothBar(hasImages: Boolean) {
             }) { Text(if (Downloads.active.isEmpty()) "电脑文件" else "下载中") }
         }
     }
+    if(Client.contextStatus.isNotBlank())Text(Client.contextStatus,style=MaterialTheme.typography.labelSmall)
+    val remote=Client.remoteTurn
+    if(Client.connected && remote.isNotBlank() && !Client.generating.collectAsState().value){
+        TextButton(onClick={Client.stopRemote(remote)}){Text("电脑任务 "+remote.take(8)+" 运行中 · 停止")}
+    }
     if(Client.delivery.isNotBlank()){
         var showReceipts by remember { mutableStateOf(false) }
         TextButton(onClick={showReceipts=true}){Text("消息 "+Client.delivery)}
