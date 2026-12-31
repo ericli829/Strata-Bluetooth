@@ -60,6 +60,8 @@ object Client {
     var canRequestAccess by mutableStateOf(false)
     var pcFullRead by mutableStateOf(false)
     var roots by mutableStateOf<List<String>?>(null)
+    internal var inbox by mutableStateOf<ReplyInbox?>(null)
+        private set
     private var wire: FrameSender? = null
     private var close: () -> Unit = {}
     private val writer = Executors.newSingleThreadExecutor()
@@ -89,6 +91,7 @@ object Client {
         }
     }
     private fun requestStop(target:String,device:String){
+        if(peer==device)inbox?.forget(target)
         cancelled[target]=device
         persistStops(device)
         if(connected && peer==device)transmitStop(target)
@@ -137,6 +140,7 @@ object Client {
     internal fun history()=order.map { it.take(8)+" · "+receipts[it] }
     private fun confirm(t:Turn){
         if(!t.resume)return
+        if(peer==t.device)inbox?.forget(t.request)
         confirmations[t.request]=t.device to t.next
         if(confirmations.size>4)confirmations.remove(confirmations.keys.first())
         if(connected && peer==t.device)send("chat.received",t.request,JSONObject().put("count",t.next))
@@ -163,7 +167,11 @@ object Client {
         supportsResume=resume
         this.stopAck=resume && stopAck
         remoteTurn=activeTurn
+        inbox=null
         if(contextPeer!=peer){
+            receipts.clear()
+            order.clear()
+            delivery=""
             contextResults.clear()
             contextPeer=peer
         }
@@ -173,8 +181,17 @@ object Client {
         toolsSupported = supportsTools
         if(peer.isNotBlank()){
             val prefs=app.getSharedPreferences("strata-peers",0)
-            prefs.edit().putString("default",peer).apply()
             prefs.getStringSet("stops:$peer",emptySet()).orEmpty().forEach{cancelled[it]=peer}
+            if(resume && replay?.optBoolean("textPreview")==true){
+                val key="pendingReplies:$peer"
+                val local=prefs.getString(key,null).orEmpty().split(',').filterNot {
+                    cancelled[it]==peer || confirmations[it]?.first==peer
+                }
+                inbox=ReplyInbox(local,
+                    save={ ids -> prefs.edit().putString(key,ids.joinToString(",")).apply() },
+                    request={ request,args -> if(wire===w)send("chat.preview",request,args) },
+                )
+            }
             mcp=shouldRequestMcp(supportsTools,if(prefs.contains("mcp:$peer")) prefs.getBoolean("mcp:$peer",true) else null)
         }
         this.transport=transport
@@ -218,6 +235,8 @@ object Client {
     }
     @Synchronized fun lost(reconnecting:Boolean=false) {
         restoring=null
+        inbox?.close()
+        inbox=null
         PhoneVision.clear()
         Attachments.disconnect()
         roots=null
@@ -254,6 +273,7 @@ object Client {
         "CONTEXT_FULL" -> "上下文接近上限，无法安全拆分，请手动压缩或缩小单条输入"
         "COMPACT_FAILED" -> "电脑压缩失败，已保留原记录，请使用 /compact"
         "RESUME_MISSING" -> "电脑无此回复或缓存已过期，未重新执行"
+        "DUPLICATE_TURN" -> "电脑已处理过此请求，未重复执行"
         "TURN_BUSY" -> "电脑仍在生成上一轮回复"
         "OUTPUT_LIMIT" -> "电脑回复超过缓存上限"
         "AUTH_FAILED" -> "检查电脑端 Strata API 端口和密钥"
@@ -273,13 +293,15 @@ object Client {
             check(peer==t.device)
             turn = t
             generating.value=true
+            val preview=t.resume && conversation.isNotBlank() && inbox!=null
+            if(preview)inbox?.track(t.request)
             mark(t,"发送中 · 等待电脑确认")
             submit { w ->
                 var seq = 0
                 for (i in payload.indices step 32768) {
                     w.send("chat.part", t.request, data = payload.copyOfRange(i, minOf(i + 32768, payload.size)), seq = seq++)
                 }
-                w.send("chat.commit", t.request, JSONObject().put("length", payload.size), seq = seq)
+                w.send("chat.commit", t.request, JSONObject().put("length", payload.size).put("textPreview",preview), seq = seq)
             }
         }
         try {
@@ -298,7 +320,7 @@ object Client {
     }
 
     suspend fun receive(f: Frame) {
-        if(control(f))return
+        if(inbox?.accept(f)==true || control(f))return
         if (Attachments.accept(f)) return
         if (PcImages.accept(f)) return
         val error = if (f.op == "error") errorText(f.args.optString("code")) else null
@@ -369,6 +391,9 @@ object Client {
                 if(turn!==t)return
                 turn=null
                 if(remoteTurn==t.request)remoteTurn=""
+                if(f.args.optString("code") in setOf("CANCELLED","TURN_BUSY","RESUME_MISSING")){
+                    inbox?.forget(t.request)
+                }
                 if(f.args.optString("code")=="CANCELLED"){
                     mark(t,"电脑已停止 · 未收全")
                     t.output.cancel(kotlinx.coroutines.CancellationException("电脑任务已停止"))

@@ -4,14 +4,17 @@ import java.io.*
 import org.json.JSONObject
 import java.util.UUID
 
-const val SERVICE_ID = "bcca0ff8-a0ef-48fd-b4fb-e74cbe712071"
 fun id() = UUID.randomUUID().toString()
 data class Frame(val op:String,val request:String,val args:JSONObject,val data:ByteArray)
 interface FrameSender {
     fun send(op:String,request:String=id(),args:JSONObject=JSONObject(),data:ByteArray=byteArrayOf(),seq:Int=0)
 }
 
-class Wire(input:InputStream,output:OutputStream) : FrameSender {
+interface FrameChannel : FrameSender {
+    fun read(): Frame
+}
+
+class Wire(input:InputStream,output:OutputStream) : FrameChannel {
     private val reader = DataInputStream(input)
     private val writer = DataOutputStream(output)
     private val incoming = mutableMapOf<String,Int>()
@@ -24,7 +27,7 @@ class Wire(input:InputStream,output:OutputStream) : FrameSender {
         writer.write(data)
         writer.flush()
     }
-    fun read():Frame {
+    override fun read():Frame {
         fun bytes(n:Int,max:Int):ByteArray {
             require(n in 0..max)
             return ByteArray(n).also {reader.readFully(it)}

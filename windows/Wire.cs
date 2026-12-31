@@ -2,7 +2,13 @@ using System.Buffers.Binary;
 using System.Text.Json;
 
 record Frame(string op,string request,int seq,JsonElement args,byte[] body);
-// Adapters authenticate and bind the peer before handing this channel to Session.
+// The adapter verifies transport identity. The host checks it against its binding before use.
+// Id is stable within a transport. RFCOMM keeps its historical 12-hex ID for existing bindings.
+sealed record VerifiedPeer(string Id,string DisplayName,IFrameChannel Channel);
+interface IIncomingLink : IDisposable {
+    Task<VerifiedPeer?> Authenticate(Action<string> trace,CancellationToken ct);
+}
+
 interface IFrameChannel {
     Task<Frame> Read(CancellationToken ct);
     Task Send(string op,string request,int seq,object args,byte[] body,CancellationToken ct);

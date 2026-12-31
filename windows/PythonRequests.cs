@@ -6,6 +6,7 @@ using System.Text.Json;
 
 // Only a paired phone can redeem a code proposal issued on the same live session.
 sealed class PythonRequests {
+    internal const int MaxSeconds=120;
     record Proposal(string Code,int Seconds,long Until);
     readonly ConcurrentDictionary<string,Proposal> pending=new();
     readonly string exe=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"Microsoft","WindowsApps","python.exe");
@@ -18,7 +19,7 @@ sealed class PythonRequests {
         var args=JsonSerializer.Deserialize<JsonElement>(tool.GetProperty("input").GetString()!);
         var code=args.TryGetProperty("code",out var value)&&value.ValueKind==JsonValueKind.String?value.GetString()!:"";
         code=code.Replace("\r\n","\n");
-        var seconds=args.TryGetProperty("timeout_seconds",out var limit)&&limit.ValueKind==JsonValueKind.Number&&limit.TryGetInt32(out var n)?Math.Clamp(n,1,120):60;
+        var seconds=args.TryGetProperty("timeout_seconds",out var limit)&&limit.ValueKind==JsonValueKind.Number&&limit.TryGetInt32(out var n)?Math.Clamp(n,1,MaxSeconds):60;
         var now=Environment.TickCount64;
         foreach(var pair in pending)if(pair.Value.Until<now)pending.TryRemove(pair.Key,out _);
         string proposal="";

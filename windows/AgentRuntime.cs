@@ -3,8 +3,9 @@ using System.Text;
 // One runtime per authenticated owner. A link is needed to submit work, never to keep it alive.
 sealed partial class AgentRuntime(Action<string> report,Action<string>? trace=null)
 {
-    public Turn Submit(string id,byte[] payload,Strata api,Files scope,CancellationToken admission){
-        var turn=Start(id,admission);
+    internal sealed record Screenshot(object screenshot);
+    public Turn Submit(string id,byte[] payload,Strata api,Files scope,CancellationToken admission,bool textPreview=false){
+        var turn=Start(id,admission,textPreview);
         _=Generate(id,payload,api,scope.SnapshotScope(),turn);
         return turn;
     }
@@ -32,7 +33,7 @@ sealed partial class AgentRuntime(Action<string> report,Action<string>? trace=nu
         Task Text(string text){
             var shot=verifiedShot;
             verifiedShot=null;
-            return emit("chat.delta",shot==null ? new{} : new{screenshot=shot},Encoding.UTF8.GetBytes(text));
+            return emit("chat.delta",shot==null ? new{} : new Screenshot(shot),Encoding.UTF8.GetBytes(text));
         }
         await api.RunAgent(payload,Text,ct,
             call=>{trace?.Invoke("phone_tool");return emit("chat.tool",new{},call);},
@@ -46,7 +47,7 @@ sealed partial class AgentRuntime(Action<string> report,Action<string>? trace=nu
     internal static string FailureCode(Exception e,CancellationToken ct)=>ct.IsCancellationRequested?"CANCELLED":e switch{
                 TimeoutException=>"LINK_LOST",
                 IOException{Message:"COMPACT_FAILED" or "CONTEXT_FULL"}=>e.Message,
-                IOException{Message:"CANCELLED" or "RESUME_MISSING" or "TURN_BUSY" or "OUTPUT_LIMIT"}=>e.Message,
+                IOException{Message:"CANCELLED" or "RESUME_MISSING" or "TURN_BUSY" or "DUPLICATE_TURN" or "OUTPUT_LIMIT"}=>e.Message,
                 IOException{Message:"EXPIRED" or "STALE_FILE" or "ALREADY_EXISTS" or "TRANSFER_BUSY"}=>e.Message,
                 InvalidOperationException{Message:"AUTH_FAILED"}=>"AUTH_FAILED",
                 HttpRequestException or InvalidOperationException=>"UPSTREAM_UNAVAILABLE",

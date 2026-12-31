@@ -46,7 +46,7 @@ static class LinkTests
         using(var api=new Strata(18500,"",_=>{},mock)){
             await api.Models(ct);
             var input="""{"model":"test","desktopAgent":true,"messages":[{"role":"user","content":"question"}]}"""u8.ToArray();
-            turn=runtime.Submit("local",input,api,new Files(new()),admission.Token);
+            turn=runtime.Submit("local",input,api,new Files(new()),admission.Token,textPreview:true);
             admission.Cancel();
         }
         runtime.RevokePython("previous");
@@ -61,10 +61,49 @@ static class LinkTests
         },ct);
         Assert(frames.SequenceEqual(["chat.accepted","chat.deltaone","chat.deltatwo","done"]));
         Assert(mock.Posts==1 && runtime.Active=="");
+        runtime.Confirm("local",frames.Count-1);
+        Assert(Encoding.UTF8.GetString(runtime.ReadText("local",0).Text)=="onetwo");
         runtime.Confirm("local",frames.Count);
+        try{runtime.Start("local");throw new Exception("Duplicate request admitted after delivery");}
+        catch(IOException e)when(e.Message=="DUPLICATE_TURN"){}
+        try{runtime.ReadText("local",0);throw new Exception("Delivered payload retained");}
+        catch(IOException e)when(e.Message=="RESUME_MISSING"){}
         Assert(AgentRuntime.FailureCode(new IOException("TRANSFER_BUSY"),ct)=="TRANSFER_BUSY");
         Assert(AgentRuntime.FailureCode(new UnauthorizedAccessException(),ct)=="ACCESS_DENIED");
         Console.WriteLine("PASS agent without a transport, detached API lifetime, scoped Python revocation and replay");
+    }
+    static async Task PreviewTest(){
+        var runtime=new AgentRuntime(_=>{});
+        var t=runtime.Start("interrupted",textPreview:true);
+        await t.Append("chat.reasoning",new{},"private"u8.ToArray());
+        await t.Append("chat.delta",new AgentRuntime.Screenshot(new{}),"hidden image link"u8.ToArray());
+        await t.Append("chat.delta",new{},Encoding.UTF8.GetBytes(new string('a',32766)));
+        await t.Append("chat.executed",new{},"python code"u8.ToArray());
+        await t.Append("chat.result",new{},"python output"u8.ToArray());
+        await t.Append("chat.delta",new{},"中文🙂"u8.ToArray());
+        await t.Append("chat.tool",new{},"approval"u8.ToArray());
+        Assert(runtime.ReadText("interrupted",0) is {State:"running",Text.Length:0});
+        await t.Append("done",new{},[]);
+        var first=runtime.ReadText("interrupted",0);
+        Assert(first.State=="tool" && first.Next==5 && first.Text.Length==32766 && first.Text.All(b=>b==97));
+        var last=runtime.ReadText("interrupted",first.Next);
+        Assert(last.Next==-1 && Encoding.UTF8.GetString(last.Text)=="中文🙂");
+        Assert(runtime.Resume("interrupted")==t);
+        try{runtime.ReadText("interrupted",-1);throw new Exception("Negative preview cursor accepted");}
+        catch(InvalidDataException){}
+        var partial=runtime.Start("partial",textPreview:true);
+        await partial.Append("chat.delta",new{},"fragment"u8.ToArray());
+        await partial.Append("error",new{code="OUTPUT_LIMIT"},[]);
+        Assert(runtime.ReadText("partial",0).State=="partial");
+        var internalTask=runtime.Start("checkpoint");
+        await internalTask.Append("chat.delta",new{},"internal summary"u8.ToArray());
+        await internalTask.Append("done",new{},[]);
+        try{runtime.ReadText("checkpoint",0);throw new Exception("Undeclared preview allowed");}
+        catch(IOException e)when(e.Message=="RESUME_MISSING"){}
+        runtime.Clear();
+        try{runtime.ReadText("partial",0);throw new Exception("Previous owner's reply retained");}
+        catch(IOException e)when(e.Message=="RESUME_MISSING"){}
+        Console.WriteLine("PASS text-only preview, UTF-8 paging, no approvals, no ACK, incomplete answer and unbind");
     }
     static async Task StopTest(string root,CancellationToken ct){
         var events=new System.Collections.Concurrent.ConcurrentQueue<string>();
@@ -138,13 +177,21 @@ static class LinkTests
             Assert(hello.args.GetProperty("resume").GetBoolean());
             Assert(hello.args.GetProperty("replay").GetProperty("desktopAgent").GetBoolean());
             if(!reconnect){
-                await wire.Send("chat.start","turn1",0,new{},"""{"model":"test","messages":[{"role":"user","content":"question"}]}"""u8.ToArray(),ct);
+                var body="""{"model":"test","messages":[{"role":"user","content":"question"}]}"""u8.ToArray();
+                await wire.Send("chat.part","turn1",0,new{},body,ct);
+                await wire.Send("chat.commit","turn1",1,new{length=body.Length,textPreview=true},[],ct);
                 Assert((await wire.Read(ct)).op=="chat.accepted");
                 Assert(Encoding.UTF8.GetString((await wire.Read(ct)).body)=="one");
             }else{
                 mock.Mode=2;
                 await wire.Send("models.list","offline",0,new{},[],ct);
                 Assert((await wire.Read(ct)).args.GetProperty("code").GetString()=="UPSTREAM_UNAVAILABLE");
+                await store.Resume("turn1").Ended.WaitAsync(ct);
+                await wire.Send("chat.preview","inspect",0,new{target="turn1",from=0},[],ct);
+                var preview=await wire.Read(ct);
+                Assert(preview.op=="done" && preview.args.GetProperty("state").GetString()=="done" &&
+                    preview.args.GetProperty("next").GetInt32()==-1 && Encoding.UTF8.GetString(preview.body)=="onetwo");
+                Assert(!events.Any(x=>x.Contains("手机已接收")));
                 await wire.Send("chat.resume","turn1",0,new{next=2},[],ct);
                 var tail=await wire.Read(ct);
                 Assert(tail.seq==0 && Encoding.UTF8.GetString(tail.body)=="two");
@@ -198,6 +245,7 @@ static class LinkTests
         using var timeout=new CancellationTokenSource(TimeSpan.FromSeconds(8));
         var ct=timeout.Token;
         await HeadlessTest(ct);
+        await PreviewTest();
         await StopTest(root,ct);
         await ResumeTest(ct);
         var name=Guid.NewGuid().ToString("N");

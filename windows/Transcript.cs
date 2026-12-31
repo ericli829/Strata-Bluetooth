@@ -24,6 +24,13 @@ sealed partial class ContextCache {
             Prune();
         }
     }
+    public void Unbind(){
+        lock(entries){
+            Clear();
+            device="";
+            folder=null;
+        }
+    }
     public void Prune(bool clear=false){
         lock(entries){
             if(folder==null || !Directory.Exists(folder))return;

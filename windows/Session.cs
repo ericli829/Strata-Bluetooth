@@ -10,6 +10,13 @@ class Session(IFrameChannel wire,Strata api,Files files,Action<string>? stage=nu
     int chatting,downloading;
     bool resumable;
     int accessRequested;
+    // This is the sole declaration shared by the handshake and legacy model lookup.
+    record Capabilities(bool systemPython){
+        public bool desktopAgent=>true;
+        public bool writeRequests=>true;
+        public int pythonMaxSeconds=>PythonRequests.MaxSeconds;
+        public bool textPreview=>true;
+    }
     readonly WriteRequests writes=new();
     readonly PythonRequests python=new();
     readonly ConcurrentDictionary<string,(long offset,TaskCompletionSource ack)> pending=new();
@@ -72,7 +79,7 @@ class Session(IFrameChannel wire,Strata api,Files files,Action<string>? stage=nu
                     if(f.op=="hello")resumable=agent!=null && f.args.TryGetProperty("resume",out var cap) && cap.ValueKind==System.Text.Json.JsonValueKind.True;
                     // Capabilities needed for replay do not depend on a live Strata model.
                     var replay=f.op=="hello" && resumable
-                        ? new{desktopAgent=true,writeRequests=true,systemPython=python.Available,pythonMaxSeconds=120}
+                        ? new Capabilities(python.Available)
                         : null;
                     await wire.Send(f.op=="ping"?"pong":f.op,r,0,new{maxBlock=32768,phoneTools=true,chatImages=true,
                         resume=resumable,stopAck=resumable,activeTurn=agent?.Active??"",replay},f.body,token);
@@ -110,11 +117,18 @@ class Session(IFrameChannel wire,Strata api,Files files,Action<string>? stage=nu
             string Arg(string k)=>a.GetProperty(k).GetString()!;
             if(resumable && f.op is "chat.start" or "chat.resume"){
                 var fresh=f.op=="chat.start";
-                var turn=fresh?agent!.Submit(f.request,f.body,api,files,ct):agent!.Resume(f.request);
+                var preview=a.TryGetProperty("textPreview",out var opt) && opt.ValueKind==System.Text.Json.JsonValueKind.True;
+                var turn=fresh?agent!.Submit(f.request,f.body,api,files,ct,preview):agent!.Resume(f.request);
                 await turn.Forward(fresh?0:a.GetProperty("next").GetInt32(),Send,ct);
                 return;
             }
             switch(f.op){
+                case "chat.preview" when resumable:
+                    var target=Arg("target");
+                    var from=a.GetProperty("from").GetInt32();
+                    var page=agent!.ReadText(target,from);
+                    await Send("done",new{target,from,next=page.Next,state=page.State},page.Text);
+                    return;
                 case "python.approve":
                     result=await python.Confirm(Arg("proposal"),Arg("workspace"),Arg("sha256"),ct);
                     stage?.Invoke("python_finished");
@@ -152,7 +166,13 @@ class Session(IFrameChannel wire,Strata api,Files files,Action<string>? stage=nu
                             await files.Download(Arg("ticket"),Arg("request"),Chunk,ct);
                     }finally{pending.TryRemove(f.request,out _);Volatile.Write(ref downloading,0);}
                     break;
-                case "models.list":result=new{models=await api.Models(ct),activeTurn=agent?.Active??"",contextWindow=api.ContextLength,desktopAgent=true,attachmentRoots=files.SharedPaths(),canRequestAccess=true,writeRequests=true,systemPython=python.Available,pythonMaxSeconds=120,fullRead=files.FullRead()};break;
+                case "models.list":
+                    var models=await api.Models(ct);
+                    var caps=new Capabilities(python.Available);
+                    result=new{models,activeTurn=agent?.Active??"",contextWindow=api.ContextLength,
+                        caps.desktopAgent,caps.writeRequests,caps.systemPython,caps.pythonMaxSeconds,
+                        attachmentRoots=files.SharedPaths(),canRequestAccess=true,fullRead=files.FullRead()};
+                    break;
                 case "chat.start":
                     if(Interlocked.Exchange(ref chatting,1)!=0)throw new InvalidDataException();
                     try{

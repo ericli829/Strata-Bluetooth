@@ -10,7 +10,9 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import java.util.UUID
-import java.util.concurrent.Executors
+
+
+private const val SERVICE_ID = "bcca0ff8-a0ef-48fd-b4fb-e74cbe712071"
 
 class Link:Service(){
     override fun onBind(i:Intent?)=null
@@ -72,23 +74,9 @@ class Link:Service(){
             withContext(Dispatchers.IO){
                 s.connect()
                 val wire=Wire(s.inputStream,s.outputStream)
-                wire.send("hello",args=org.json.JSONObject().put("resume",true))
-                val hello = wire.read()
-                require(hello.op=="hello")
-                withContext(Dispatchers.Main){
-                    Client.peer=addr
-                    val caps=hello.args
-                    Client.ready(wire,supportsTools=caps.optBoolean("phoneTools"),images=caps.optBoolean("chatImages"),
-                        resume=caps.optBoolean("resume"),stopAck=caps.optBoolean("stopAck"),
-                        activeTurn=caps.optString("activeTurn"),replay=caps.optJSONObject("replay"),transport="蓝牙"){s.close()}
+                servePeer(wire,addr,"蓝牙",close={s.close()},onFrame={last=SystemClock.elapsedRealtime()}) {
+                    getSharedPreferences("strata-peers",0).edit().putString("default",addr).apply()
                     onReady()
-                }
-                while(isActive){
-                    val frame=wire.read()
-                    withContext(Dispatchers.Main){
-                        last=SystemClock.elapsedRealtime()
-                        Client.receive(frame)
-                    }
                 }
             }
         }finally{ monitor.cancel();awake.cancel();if(wake.isHeld)wake.release();s.close() }

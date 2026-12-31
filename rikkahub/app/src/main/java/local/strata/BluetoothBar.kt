@@ -162,6 +162,9 @@ fun BluetoothBar(hasImages: Boolean) {
                         if (expanded) Client.history().forEach { Text(it, style = MaterialTheme.typography.bodySmall) }
                     }
                 }
+                if (!generating) Client.inbox?.takeIf { it.pending.isNotEmpty() }?.let { inbox ->
+                    DetailGroup("找回电脑回复") { ReplyReview(inbox) }
+                }
                 DetailGroup("工具与权限") {
                     if (connected) {
                         if (Client.toolsSupported) {

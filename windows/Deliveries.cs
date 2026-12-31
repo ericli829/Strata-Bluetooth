@@ -1,8 +1,9 @@
 
 // A single paired phone, one running turn. Only captured output lives here, never input.
 sealed partial class AgentRuntime {
+    internal sealed record Preview(string State,int Next,byte[] Text);
     internal sealed record Part(string Op,object Args,byte[] Data);
-    internal sealed class Turn(string id,Action<string> report){
+    internal sealed class Turn(string id,Action<string> report,bool textPreview){
         readonly List<Part> parts=new();
         readonly CancellationTokenSource stop=new(TimeSpan.FromMinutes(30));
         TaskCompletionSource changed=new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -35,6 +36,25 @@ sealed partial class AgentRuntime {
                 return Task.CompletedTask;
             }
         }
+        // A dead phone process has no consumer for the original stream. Never reissue a tool,
+        // approval, reasoning trace or attachment metadata to a read-only preview.
+        public Preview ReadText(int from){
+            lock(parts){
+                if(!textPreview)throw new IOException("RESUME_MISSING");
+                if(from<0 || from>=parts.Count)throw new InvalidDataException();
+                if(!Finished)return new("running",-1,[]);
+                var state=parts[^1].Op=="error"?"partial":parts.Any(p=>p.Op=="chat.tool")?"tool":"done";
+                using var text=new MemoryStream();
+                for(int i=from;i<parts.Count;i++){
+                    var part=parts[i];
+                    if(part.Op!="chat.delta" || part.Args is Screenshot || part.Data.Length==0)continue;
+                    if(part.Data.Length>32768)throw new InvalidDataException();
+                    if(text.Length+part.Data.Length>32768)return new(state,i,text.ToArray());
+                    text.Write(part.Data);
+                }
+                return new(state,-1,text.ToArray());
+            }
+        }
         public bool Confirm(int count){
             lock(parts){
                 if(!Finished || count!=parts.Count || parts[^1].Op!="done")return false;
@@ -59,7 +79,22 @@ sealed partial class AgentRuntime {
             }
         }
     }
-    readonly HashSet<string> cancelled=new();
+    // A receipt releases payload bytes, but a late duplicate submission must not rerun tools.
+    readonly Dictionary<string,bool> retired=new();
+    readonly Queue<string> retirementOrder=new();
+    void Retire(string id,bool stopped=false){
+        turns.Remove(id);
+        if(retirementOrder.Count>=256)retired.Remove(retirementOrder.Dequeue());
+        retirementOrder.Enqueue(id);
+        retired[id]=stopped;
+    }
+    public Preview ReadText(string id,int from){
+        lock(turns){
+            if(!turns.TryGetValue(id,out var turn) || turn.Until<=DateTime.UtcNow)
+                throw new IOException("RESUME_MISSING");
+            return turn.ReadText(from);
+        }
+    }
     public string Active {
         get{ lock(turns)return turns.FirstOrDefault(t=>!t.Value.Finished).Key??""; }
     }
@@ -80,9 +115,7 @@ sealed partial class AgentRuntime {
             catch(TimeoutException){return false;}
         }
         lock(turns)if(turns.TryGetValue(id,out var current) && current==t){
-            turns.Remove(id);
-            if(cancelled.Count>=64)cancelled.Remove(cancelled.First());
-            cancelled.Add(id);
+            Retire(id,stopped:true);
         }
         return true;
     }
@@ -92,17 +125,22 @@ sealed partial class AgentRuntime {
         lock(turns){
             foreach(var k in turns.Where(p=>p.Value.Until<DateTime.UtcNow).Select(p=>p.Key).ToArray()){
                 turns[k].Status("缓存过期 · 未确认");
-                turns.Remove(k);
+                Retire(k);
             }
         }
     }
-    public Turn Start(string id,CancellationToken ct=default){
+    public Turn Start(string id,CancellationToken ct=default,bool textPreview=false){
         lock(turns){
             ct.ThrowIfCancellationRequested();
             Expire();
-            if(cancelled.Contains(id)||turns.ContainsKey(id)||turns.Values.Any(t=>!t.Finished))throw new IOException("TURN_BUSY");
-            if(turns.Count>=4)turns.Remove(turns.MinBy(p=>p.Value.Until).Key);
-            var t=turns[id]=new(id,report);
+            if(retired.ContainsKey(id)||turns.ContainsKey(id))throw new IOException("DUPLICATE_TURN");
+            if(turns.Values.Any(t=>!t.Finished))throw new IOException("TURN_BUSY");
+            if(turns.Count>=4){
+                var oldest=turns.MinBy(p=>p.Value.Until);
+                oldest.Value.Status("缓存已满 · 最早的未确认回复已移除");
+                Retire(oldest.Key);
+            }
+            var t=turns[id]=new(id,report,textPreview);
             t.Status("已接收请求");
             t.Append("chat.accepted",new{},[]);
             return t;
@@ -110,14 +148,14 @@ sealed partial class AgentRuntime {
     }
     public Turn Resume(string id){
         lock(turns){
-            if(cancelled.Contains(id))throw new IOException("CANCELLED");
+            if(retired.GetValueOrDefault(id))throw new IOException("CANCELLED");
             if(!turns.TryGetValue(id,out var t)||t.Until<DateTime.UtcNow)throw new IOException("RESUME_MISSING");
             t.Status("正在续传");
             return t;
         }
     }
     public void Confirm(string id,int count){
-        lock(turns)if(turns.TryGetValue(id,out var t)&&t.Confirm(count)){turns.Remove(id);Contexts.Confirm(id);}
+        lock(turns)if(turns.TryGetValue(id,out var t)&&t.Confirm(count)){Retire(id);Contexts.Confirm(id);}
     }
-    public void Clear(){lock(turns){Contexts.Clear();cancelled.Clear();foreach(var t in turns.Values)t.Cancel();turns.Clear();}}
+    public void Clear(){lock(turns){Contexts.Unbind();retired.Clear();retirementOrder.Clear();foreach(var t in turns.Values)t.Cancel();turns.Clear();}}
 }
