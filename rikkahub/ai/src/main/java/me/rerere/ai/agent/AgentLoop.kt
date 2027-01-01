@@ -101,7 +101,12 @@ internal class AgentLoop(
         } else {
             generate(step.messages, params, base)
         }
-        update(hooks.finishStep(generated, newPartsFrom = base.parts.size).copy(finishedAt = now()))
+        val finished = hooks.finishStep(generated, newPartsFrom = base.parts.size).copy(finishedAt = now())
+        val receipt = params.delivery?.takeIf { it.pending }
+        message = finished
+        events.emit(AgentEvent.MessageUpdated(finished, receipt))
+        // flowOn can buffer events. Don't run dependent tools before the write has succeeded.
+        receipt?.awaitSaved()
     }
 
     // 续写普通回复时最后一个 part 不是执行完的工具或通知，这时追加会把续写变成新的一轮

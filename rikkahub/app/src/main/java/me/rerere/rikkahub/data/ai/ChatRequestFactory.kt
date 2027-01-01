@@ -154,7 +154,9 @@ class ChatRequestFactory(
         val hooks = object : AgentHooks {
             override suspend fun prepareStep(messages: List<UIMessage>): StepRequest {
                 Log.i(TAG, "prepareStep: ${turn.model.id}")
-                return buildStep(turn, messages, processingStatus)
+                val step = buildStep(turn, messages, processingStatus)
+                if (turn.providerSetting.id != local.strata.StrataProvider.providerId) return step
+                return step.copy(params = step.params.copy(delivery = me.rerere.ai.provider.StepDelivery()))
             }
 
             override suspend fun previewStep(message: UIMessage, newPartsFrom: Int) =
@@ -187,11 +189,12 @@ class ChatRequestFactory(
         turn: ChatTurnContext,
         messages: List<UIMessage>,
         compressPrompt: String,
+        delivery: me.rerere.ai.provider.StepDelivery,
     ): String {
         // 组装请求要把全部历史过一遍输入转换器，长对话要算好几秒：不能放在调用方的主线程上，
         // 这段纯计算里也检查不到取消。放进独立的协程，调用方取消时 await 立刻返回、不用等它算完；
         // 没算完的那份同时被取消，在下一个挂起点停下，最迟在发出请求之前
-        val work = CoroutineScope(Dispatchers.IO).async { requestCompressionSummary(turn, messages, compressPrompt) }
+        val work = CoroutineScope(Dispatchers.IO).async { requestCompressionSummary(turn, messages, compressPrompt, delivery) }
         return try {
             work.await()
         } finally {
@@ -203,11 +206,12 @@ class ChatRequestFactory(
         turn: ChatTurnContext,
         messages: List<UIMessage>,
         compressPrompt: String,
+        delivery: me.rerere.ai.provider.StepDelivery,
     ): String {
         val (requestMessages, params) = buildStep(turn, messages)
         // 压缩指令不经过输入转换器，模板转换器会把其中的花括号当成模板语法
         val result = withRetry(
-            policy = turn.settings.retryPolicy(),
+            policy = if (turn.providerSetting.id == local.strata.StrataProvider.providerId) RetryPolicy.NONE else turn.settings.retryPolicy(),
             onRetry = { Log.w(TAG, "Compression request failed, retrying in ${it.delay}", it.cause) },
         ) {
             usageRecorder.wrap(
@@ -218,7 +222,7 @@ class ChatRequestFactory(
                 messages = requestMessages + UIMessage.user(compressPrompt),
                 // 助手的输出上限是给聊天回复定的，结构化摘要写不完会被截断；max_tokens 不属于请求前缀，改了不影响缓存
                 params = if(turn.model.id==local.strata.StrataProvider.model.id)
-                    params.copy(maxTokens=null,tools=emptyList(),sessionId=null)
+                    params.copy(maxTokens=null,tools=emptyList(),sessionId=null,contextCheckpoint=true,delivery=delivery)
                 else params.copy(maxTokens = null),
             )
         }

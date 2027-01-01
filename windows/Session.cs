@@ -16,6 +16,10 @@ class Session(IFrameChannel wire,Strata api,Files files,Action<string>? stage=nu
         public bool writeRequests=>true;
         public int pythonMaxSeconds=>PythonRequests.MaxSeconds;
         public bool textPreview=>true;
+        public int maximumOutput=>Strata.MaximumOutput;
+        public bool desktopFiles=>true;
+        public int historyVersion=>1;
+        public int maxRequestBytes=>InputHistory.MaxBytes;
     }
     readonly WriteRequests writes=new();
     readonly PythonRequests python=new();
@@ -32,12 +36,17 @@ class Session(IFrameChannel wire,Strata api,Files files,Action<string>? stage=nu
                 string r=f.request;
                 if((seen.Count==0)!=(f.op=="hello")||seen.Count>100000)throw new InvalidDataException();
                 if(seen.Count==1)stage?.Invoke("ready");
+                if(f.op=="files.revoke" && resumable){
+                    agent!.RevokeFiles(f.args.GetProperty("target").GetString()!);
+                    continue;
+                }
                 if(f.op=="agent.revoke" && resumable){
                     agent!.RevokePython(f.args.TryGetProperty("target",out var targetId)?targetId.GetString():null);
                     continue;
                 }
                 if(f.op=="chat.received" && resumable){
-                    agent!.Confirm(r,f.args.GetProperty("count").GetInt32());
+                    var stored=f.args.TryGetProperty("stored",out var saved) && saved.ValueKind==System.Text.Json.JsonValueKind.True;
+                    agent!.Confirm(r,f.args.GetProperty("count").GetInt32(),stored);
                     continue;
                 }
                 if(f.op=="ack"){
@@ -69,7 +78,7 @@ class Session(IFrameChannel wire,Strata api,Files files,Action<string>? stage=nu
                         if(!seen.Add(r))throw new InvalidDataException();
                         assembling=r;part=0;
                     }
-                    if(assembling!=r||f.seq!=part++||parts.Length+f.body.Length>4194304)throw new InvalidDataException();
+                    if(assembling!=r||f.seq!=part++||parts.Length+f.body.Length>(resumable?InputHistory.MaxBytes:4194304))throw new InvalidDataException();
                     if(f.op=="chat.part"){parts.Write(f.body);continue;}
                     if(parts.Length!=f.args.GetProperty("length").GetInt32())throw new InvalidDataException();
                     f=f with {op="chat.start",body=parts.ToArray()};
@@ -118,7 +127,9 @@ class Session(IFrameChannel wire,Strata api,Files files,Action<string>? stage=nu
             if(resumable && f.op is "chat.start" or "chat.resume"){
                 var fresh=f.op=="chat.start";
                 var preview=a.TryGetProperty("textPreview",out var opt) && opt.ValueKind==System.Text.Json.JsonValueKind.True;
-                var turn=fresh?agent!.Submit(f.request,f.body,api,files,ct,preview):agent!.Resume(f.request);
+                var sync=fresh && a.TryGetProperty("historyVersion",out var versionTag) && versionTag.GetInt32()==1;
+                var durable=a.TryGetProperty("awaitSave",out var save) && save.ValueKind==System.Text.Json.JsonValueKind.True;
+                var turn=fresh?agent!.Submit(f.request,f.body,api,files,ct,preview,sync,durable):agent!.Resume(f.request);
                 await turn.Forward(fresh?0:a.GetProperty("next").GetInt32(),Send,ct);
                 return;
             }

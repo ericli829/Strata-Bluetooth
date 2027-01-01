@@ -61,7 +61,7 @@ class Tray : ApplicationContext
                 fixedItems.Single(i=>i.ToolTipText==drive && i.Text=="长期共享 "+alias).Checked=grant;
             }
             RefreshAll();
-            active?.Cancel();
+            SharingChanged();
         };
         fixedItems.Add(allDrives);
         folders.DropDownItems.Add(allDrives);
@@ -90,7 +90,7 @@ class Tray : ApplicationContext
                 }
                 item.Checked=!item.Checked;
                 RefreshAll();
-                active?.Cancel();
+                SharingChanged();
             };
             fixedItems.Add(item);
             folders.DropDownItems.Add(item);
@@ -105,9 +105,9 @@ class Tray : ApplicationContext
             if(dlg.ShowDialog()!=DialogResult.OK||roots.Count>=20)return;
             var alias=Interaction.InputBox("手机上显示的名称","共享目录",Path.GetFileName(dlg.SelectedPath)).Trim();
             if(alias.Length is 0 or >40||!roots.TryAdd(alias,dlg.SelectedPath))return;
-            active?.Cancel();
+            SharingChanged();
             var item=new ToolStripMenuItem("撤销 "+alias);
-            item.Click+=(_,_)=>{roots.Remove(alias);active?.Cancel();folders.DropDownItems.Remove(item);};
+            item.Click+=(_,_)=>{roots.Remove(alias);SharingChanged();folders.DropDownItems.Remove(item);};
             folders.DropDownItems.Add(item);
         });
         this.shares=roots;
@@ -126,7 +126,7 @@ class Tray : ApplicationContext
             var target=agent.Active;
             if(target!="")await agent.Stop(target);
         });
-        menu.Items.Add("清空手机对话上下文缓存",null,(_,_)=>agent.Contexts.Clear());
+        menu.Items.Add("清空手机对话上下文缓存",null,(_,_)=>agent.ClearContexts());
         expiry.Tick+=(_,_)=>{agent.Expire();agent.Contexts.Prune();};
         expiry.Start();
         menu.Items.Add("检查 Strata 连接",null,async (_,_)=>{
@@ -187,6 +187,10 @@ class Tray : ApplicationContext
         });
         menu.Items.Add("退出",null,(_,_)=>{DisableBluetooth();icon.Dispose();ExitThread();});
         ui.BeginInvoke(ConfigureBluetooth);
+    }
+    void SharingChanged(){
+        active?.Cancel();
+        agent.RevokeFiles();
     }
     AgentRuntime CreateRuntime(){
         AgentRuntime? current=null;

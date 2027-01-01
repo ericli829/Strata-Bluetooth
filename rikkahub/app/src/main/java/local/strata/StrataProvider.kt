@@ -69,6 +69,7 @@ object StrataProvider : Provider<ProviderSetting.OpenAI> {
     override suspend fun streamText(
         providerSetting: ProviderSetting.OpenAI, messages: List<UIMessage>, params: TextGenerationParams,
     ): Flow<StreamChunk> = flow {
+        val requestPeer = Client.peer
         val refs = pictures(messages)
         val history = JSONArray()
         val docs=documents(messages)
@@ -147,13 +148,17 @@ object StrataProvider : Provider<ProviderSetting.OpenAI> {
         val session=params.sessionId.orEmpty()
         if(Client.desktopAgent){
             request.put("desktopAgent",true).put("conversation",session)
+            request.put("purpose",if(params.contextCheckpoint)"checkpoint" else "chat")
+            if(Client.desktopFiles && session.isNotBlank() && enabled.any { it.name=="pc_files" } &&
+                !askBefore(Policy.mode(Client.app,"pc_files"),"pc_files",null))
+                request.put("desktopFiles",true)
             if(enabled.any{it.name=="pc_system_python"} && session.isNotBlank())
                 request.put("pythonLeaseMs",PythonPolicy.lease(session))
         }
         request.put("strata_mcp",Client.mcp && Client.toolsSupported && params.sessionId!=null)
         request.put("effort",params.reasoningLevel.effort.takeIf { it in setOf("low","medium","high") } ?: "off")
         params.temperature?.let { request.put("temperature",it.coerceIn(0f,2f).toDouble()) }
-        params.maxTokens?.let { if (it > 0) request.put("max_tokens",it.coerceAtMost(32768)) }
+        params.maxTokens?.let { if (it > 0) request.put("max_tokens",it.coerceAtMost(Client.maximumOutput)) }
         var part = ""
         var key = ""
         var usedTool = false
@@ -165,7 +170,7 @@ object StrataProvider : Provider<ProviderSetting.OpenAI> {
             }
             part = ""
         }
-        Client.stream(request.toString().toByteArray(),session).collect { frame ->
+        Client.chat(request,session,params.delivery,requestPeer).collect { frame ->
             val text = frame.data.decodeToString()
             if(frame.op=="chat.usage"){
                 val a=frame.args
@@ -180,8 +185,19 @@ object StrataProvider : Provider<ProviderSetting.OpenAI> {
                 finishPart()
                 val call=requireNotNull(executed)
                 val callId=call.getString("id")
-                require(callId==frame.args.getString("toolId") && call.getString("name")=="pc_system_python")
-                emit(StreamChunk.ToolCallStart(callId,"pc_system_python"))
+                val name=call.getString("name")
+                require(callId==frame.args.getString("toolId") && enabled.any { it.name==name })
+                when(name){
+                    "pc_system_python" -> require(request.optLong("pythonLeaseMs")>0)
+                    "pc_files" -> {
+                        require(request.optBoolean("desktopFiles"))
+                        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO){
+                            Attachments.registerDesktop(Client.app,JSONObject(text),requestPeer)
+                        }
+                    }
+                    else -> error("电脑返回未授权的工具结果")
+                }
+                emit(StreamChunk.ToolCallStart(callId,name))
                 emit(StreamChunk.ToolCallDelta(callId,inputDelta=call.getString("input")))
                 emit(StreamChunk.ToolCallEnd(callId))
                 emit(StreamChunk.ToolCallOutput(callId,text))

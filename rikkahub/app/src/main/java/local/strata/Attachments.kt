@@ -52,8 +52,32 @@ internal fun screenshotMetadata(meta:JSONObject,peer:String):JSONObject {
     return JSONObject(meta.toString()).put("peer",peer)
 }
 
+// Only called for paired, already-executed Bridge tool results. Model text never registers refs.
+internal fun desktopReferences(result: JSONObject, peer: String): Map<String,JSONObject> {
+    require(peer.isNotBlank())
+    val items=result.optJSONArray("items") ?: JSONArray().put(result)
+    require(items.length()<=7)
+    return buildMap {
+        for(i in 0 until items.length()){
+            val row=items.getJSONObject(i)
+            if(!row.has("ref"))continue
+            val ref=row.getString("ref")
+            val name=row.getString("name")
+            val path=row.getString("path")
+            val version=row.getString("version")
+            val size=row.getLong("size")
+            require(validRef(ref) && ref !in this && row.optString("status")=="metadata_only")
+            require(path.length<=1024 && Regex("""[A-Za-z]:\\[^:\p{Cc}/]+""").matches(path))
+            require(name.isNotBlank() && path.substringAfterLast('\\')==name && ".." !in path.split('\\'))
+            require(size>=0 && Regex("[A-F0-9]{64}").matches(version))
+            put(ref,JSONObject().put("name",name).put("path",path).put("size",size)
+                .put("peer",peer).put("version",version).put("desktopIssued",true))
+        }
+    }
+}
+
 internal fun canAutoReceive(c:Context,a:Attachment):Boolean =
-    (!a.data.has("sha256") || Policy.mode(c,"pc_files")!=Approval.MANUAL) &&
+    ((!a.data.has("sha256") && !a.data.optBoolean("desktopIssued")) || Policy.mode(c,"pc_files")!=Approval.MANUAL) &&
         autoImage(Policy.mode(c,"transfer"),a.image,a.size)
 
 internal data class Attachment(val ref:String,val data:JSONObject){
@@ -104,6 +128,20 @@ internal object Attachments {
         val ref=p.getString(hash,null) ?: ("asset:ref_"+id().replace("-",""))
         if(!p.contains(ref))p.edit().putString(hash,ref).putString(ref,raw).apply()
         return ref
+    }
+    @Synchronized fun registerDesktop(c:Context,result:JSONObject,peer:String) {
+        val entries=desktopReferences(result,peer)
+        if(entries.isEmpty())return
+        val prefs=prefs(c)
+        val edit=prefs.edit()
+        for((ref,metadata) in entries){
+            val raw=metadata.toString()
+            val prior=prefs.getString(ref,null)
+            check(prior==null || prior==raw){"附件引用与已有文件冲突"}
+            edit.putString(ref,raw)
+        }
+        check(edit.commit()){"附件引用登记失败"}
+        revision++
     }
     fun screenshot(c:Context,meta:JSONObject,peer:String,text:String):String {
         val data=screenshotMetadata(meta,peer)

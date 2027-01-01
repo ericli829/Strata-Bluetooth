@@ -780,6 +780,16 @@ class ChatService(
                                 session.processingStatus.value = null
                                 session.update { it.upsertMessage(replyNodeId, event.message) }
                                 session.replyMessageId.value = event.message.id
+                                event.delivery?.let { delivery ->
+                                    val stored = session.flush()
+                                    check(session.existsInDatabase && stored.messageNodes.any { node ->
+                                        node.id == replyNodeId && node.messages.any {
+                                            it.id == event.message.id && it.parts == event.message.parts
+                                        }
+                                    }) { "回复尚未保存，电脑将暂时保留缓存" }
+                                    delivery.commit()
+                                    lastCheckpoint = TimeSource.Monotonic.markNow()
+                                }
                                 // 通知等边缘副作用由 ChatNotificationManager 消费；
                                 // tryEmit 不挂起，事件丢失只影响单次通知更新，不能反压生成链
                                 appEventBus.tryEmit(
@@ -1181,7 +1191,9 @@ class ChatService(
 
         // 必须和对话用同一个模型、同一套请求组装，才能命中提示词缓存
         val turn = requestFactory.createContext(settingsStore.awaitLoaded(), conversation)
+        val delivery = me.rerere.ai.provider.StepDelivery()
         val summary = requestFactory.generateCompressionSummary(
+            delivery = delivery,
             turn = turn,
             messages = conversation.currentMessages.take(endIndex),
             compressPrompt = buildCompressPrompt(
@@ -1193,7 +1205,7 @@ class ChatService(
 
         // 原消息原样保留，摘要插在压缩范围的最后一条消息之后。摘要生成期间对话可能已变化，
         // 因此按节点定位插入到最新状态。
-        session.update { latest ->
+        val inserted = session.update { latest ->
             val updated = latest.insertContextCheckpoint(
                 afterNodeId = nodes[endIndex - 1].id,
                 summary = summary,
@@ -1202,7 +1214,14 @@ class ChatService(
             )
             if (clearSuggestions) updated.copy(chatSuggestions = emptyList()) else updated
         }
-        session.flush()
+        val stored = session.flush()
+        if (delivery.pending) {
+            val index = inserted.messageNodes.indexOfFirst { it.id == nodes[endIndex - 1].id }
+            val checkpoint = inserted.messageNodes[index + 1]
+            check(session.existsInDatabase && checkpoint.currentMessage.isContextCheckpoint &&
+                stored.messageNodes.any { it.id == checkpoint.id && it.currentMessage.parts == checkpoint.currentMessage.parts })
+            delivery.commit()
+        }
     }
 
     // ---- 聊天页配置 ----

@@ -152,6 +152,7 @@ fun BluetoothBar(hasImages: Boolean) {
                     }
                     if (Client.contextStatus.isNotBlank()) Text(Client.contextStatus)
                     else if (Client.contextWindow > 0) Text("上下文窗口 "+Client.contextWindow)
+                    if (Client.outputBudget.isNotBlank()) Text(Client.outputBudget)
                     var expanded by rememberSaveable { mutableStateOf(false) }
                     if (Client.delivery.isBlank()) Text("暂无消息回执")
                     else {

@@ -344,7 +344,7 @@ fun ChainOfThoughtScope.ChatMessageToolStep(
             text={
                 Column {
                     androidx.compose.foundation.lazy.LazyColumn(Modifier.weight(1f,false)){
-                        item { Text("可联网、修改文件和启动程序。除仅本次外，后续不同代码也可免确认执行。") }
+                        item { Text("使用你的 Windows 账户运行，可联网、启动程序和改写工作区外文件。文件工具的写入审批不限制它。除仅本次外，后续不同代码也可免确认执行。") }
                         item { Text("工作目录："+proposal?.optString("workspace")+" · "+(proposal?.optInt("timeout_seconds",20)?:20)+" 秒") }
                         item { Text(if(valid)proposal?.optString("code").orEmpty() else "申请无效，请拒绝。",fontFamily=FontFamily.Monospace) }
                     }

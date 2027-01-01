@@ -22,7 +22,14 @@ Windows 的 BluetoothEndpoint 负责广播和监听，BluetoothLink 核验传输
 
 ## 手机任务、停止和上下文
 
-蓝牙短暂断开时，电脑上已接收的推理继续。手机进程仍保有请求时，重连后按已接收帧数续传，最后一帧处理完成后才回执。Bridge 在内存中最多保留 4 轮，每轮最多 8 MiB，结束后最多保留 30 分钟。等待手机审批或手机工具时仍需要手机在线。
+以下是当前源码的行为，已归档的 transport-preview.1 尚未包含后续重构。
+
+- 新版在「详情 → 最近任务」显示本次输出预算。Bridge 常规默认 32768 tokens，最大 65536，压缩摘要 16384。上下文不足时会降低实际预算。旧 Bridge 未公布上限时手机仍按 32768 处理。
+- 手机按当前历史逐条匹配电脑已缓存的文本。编辑、删除和切换分支后仍使用当前顺序。系统提示、图片和审批策略每次重新发送。电脑只在内存保留最近一次参与同步的请求所需的文本行，最长 30 分钟。托盘清空上下文时一起清除。
+- 手机已启用电脑文件检索且处于智能或自动审批时，电脑可在本轮共享目录内独立完成元数据查询并生成附件引用。手动审批、手机工具或需要用户确认的批次仍交给手机。切换手动策略时需保持连接，离线时无法即时通知电脑。撤销共享请直接在电脑托盘操作。
+- 引用不包含文件内容。查看时仍需核对当前设备、共享范围、文件版本和传输审批。系统 Python 使用 Windows 用户权限，具有工作区外写入能力。专用文件工具的写入审批不能限制已授权的系统 Python。
+
+蓝牙短暂断开时，电脑上已接收的推理继续。手机进程仍保有请求时，重连后按已接收帧数续传，普通聊天步骤和手动压缩的摘要写入手机数据库后才回执。未协商保存确认的旧端仍按接收帧数确认。Bridge 在内存中最多保留 4 轮，每轮最多 8 MiB，结束后最多保留 30 分钟。等待手机审批或手机工具时仍需要手机在线。
 
 若手机进程已结束，原聊天流无法继续消费，重连后可在「详情 → 找回电脑回复」按请求号查看未收全的正文。需要两端都支持正文预览，且请求发送时已启用。普通版与隐私版分别在自己的应用数据中按电脑记录最近 4 个未确认的请求号，不保存预览正文。没有候选记录或正在生成时隐藏入口。「移除记录」只删除手机的找回入口。
 
@@ -48,7 +55,7 @@ Bridge 将会话文本、已完成的工具调用与结果、部分回答及压�
 
 ## 蓝牙版 3.4.1-bt3 · 需要同时更新 Bridge 和 APK
 
-- 相册图片按最长边 1536 像素压缩成 JPEG，随聊天历史通过蓝牙发送到电脑模型。每次保留最近 4 张的像素，整个请求限 4 MiB。请留意旧对话里的图片也会重发。
+- 相册图片按最长边 1536 像素压缩成 JPEG，随聊天历史通过蓝牙发送到电脑模型。每次保留最近 4 张的像素，新版传输及还原后的请求各限 8 MiB，旧版传输限 4 MiB。请留意旧对话里的图片也会重发。
 - 电脑本地图片以 Markdown 形式贴出，例如 `![示例](file:///E:/APPS/Strata/StrataWorkspace/example.jpg)`。路径空格写为 %20。点「加载电脑图片」后，通过 Bridge 校验共享范围并传输，校验 SHA-256 后可点图放大。预览仅支持 JPEG、PNG、WebP、GIF、BMP，最大 16 MiB、5000 万像素。断开时清理预览，保存原图仍使用「电脑文件」。
 - 「详情 → 工具与权限 → 手机文件」通过系统选择器一次授权一个文件夹，允许 phone_files 列出、搜索并经确认分段读取 1 MiB 内 UTF-8 文本。随时可取消授权。目录名和读取结果会发给电脑，取消授权不会撤回历史记录。
 
@@ -85,7 +92,7 @@ Bridge 将会话文本、已完成的工具调用与结果、部分回答及压�
 - PowerShell 7 执行 `./build-legacy.ps1`。初装须阅读 https://developer.android.com/studio/terms 并同意后加 -AcceptAndroidSdkLicense。JDK 17.0.19、Gradle 8.9、AGP 8.7.3、Kotlin 2.0.21、SDK 35，工具和缓存位于 .tools。失败查看 .tools/android.err.log 和 .tools/android.log。只在脚本进程内沿用现有代理下载工具。构建与单测均成功会输出 BUILD AND TEST COMPLETE。本机调试 APK 已通过 v2 签名校验，aapt 核对无 INTERNET 权限。未签正式发布证书。
 - 现场 Strata control 0.1.96，engine 0.1.94，ready 模型 qwen4-35b-a3b-gsq-rco-iq3_xxs-abliterated。本机客户端 API 经 Strata 主机 node.exe 提供，本次为 47831，重启后可能变化。内部引擎 18500 使用不同的鉴权，切勿将内部 ready.json 的端口作为客户端地址。使用 Windows 凭据中保存的密钥实测主机 /v1/models 返回 200，内部引擎返回 401。未更改推理配置。仅请求固定 127.0.0.1，禁用重定向和代理。Android 无 INTERNET 权限。
 - 候选 [RikkaHub](https://github.com/rikkahub/rikkahub/tree/a8857476b431214f26e055ecfde9572fcd5d787a) 和 [Revised](https://github.com/YaeNovin/Rikkahub-Revised/tree/672c82d3dd66eb1520781e920183b18ca860e974) 均标注 AGPL-3.0。链接记录检查时网页提交。未验证上游构建、依赖与图片实现，未复用源码。选择独立 Compose 前端以隔离文件确认和网络权限。Everything 安装目录存在，目录列表直接使用系统枚举。
-- 示例见 protocol/examples.json。头 16 KiB，块 32 KiB，历史 4 MiB。请求号会话内唯一，chat.part 顺序从零开始，chat.commit 带总 length。操作结果放 done.args，错误放 error.args.code，chat.delta 为 UTF-8 载荷。files.roots 和 files.list 返回 items，后者每页 7 项，next 为下次 offset 或 -1。file.confirm 关联原 prepare 请求及 ticket。每块等待一次 ack，ack 与 cancel 是引用原请求的无回复控制帧，seq 固定 0。服务端每请求独立计序。未实现优先队列、稳定快照游标或完整错误分类。
+- 示例见 protocol/examples.json。头 16 KiB，块 32 KiB，历史上限由握手协商，旧端 4 MiB，新端 8 MiB。请求号会话内唯一，chat.part 顺序从零开始，chat.commit 带总 length。操作结果放 done.args，错误放 error.args.code，chat.delta 为 UTF-8 载荷。files.roots 和 files.list 返回 items，后者每页 7 项，next 为下次 offset 或 -1。file.confirm 关联原 prepare 请求及 ticket。每块等待一次 ack，ack 与 cancel 是引用原请求的无回复控制帧，seq 固定 0。服务端每请求独立计序。未实现优先队列、稳定快照游标或完整错误分类。
 
 ## 第 06 节验收记录
 

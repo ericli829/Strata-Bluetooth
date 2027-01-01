@@ -32,6 +32,12 @@ object Client {
     var desktopAgent by mutableStateOf(false)
     var contextWindow by mutableIntStateOf(0)
     var contextStatus by mutableStateOf("")
+    internal var outputBudget by mutableStateOf("")
+        private set
+    internal var maximumOutput = 32768
+        private set
+    internal var desktopFiles = false
+        private set
     private var contextPeer=""
     private val contextResults=mutableStateMapOf<String,String>()
     fun contextReport(session:String)=contextResults[session] ?: if(contextWindow>0)"窗口 $contextWindow · 暂无本对话用量" else "暂未取得电脑上下文信息"
@@ -65,9 +71,12 @@ object Client {
     private var wire: FrameSender? = null
     private var close: () -> Unit = {}
     private val writer = Executors.newSingleThreadExecutor()
-    private data class Turn(val request:String,val output:Channel<Frame>,val device:String,val resume:Boolean,val conversation:String,var next:Int=0,val tools:MutableList<Frame> = mutableListOf())
+    private data class Turn(val request:String,val output:Channel<Frame>,val device:String,val resume:Boolean,val conversation:String,val input:InputHistory?=null,var next:Int=0,val tools:MutableList<Frame> = mutableListOf())
     private var restoring:String?=null
     private var supportsResume=false
+    @Volatile private var historySupported=false
+    @Volatile private var lastInput:InputHistory?=null
+    @Volatile private var requestLimit=4194304
     internal val generating=kotlinx.coroutines.flow.MutableStateFlow(false)
     private val cancelled=linkedMapOf<String,String>()
     private var stopAck=false
@@ -77,6 +86,10 @@ object Client {
         if(device.isBlank() || !::app.isInitialized)return
         app.getSharedPreferences("strata-peers",0).edit()
             .putStringSet("stops:$device",cancelled.filterValues{it==device}.keys.toSet()).apply()
+    }
+    @Synchronized internal fun revokeFiles(){
+        val target=turn?.takeIf{it.device==peer}?.request ?: remoteTurn
+        if(connected && desktopFiles && target.isNotBlank())send("files.revoke",args=JSONObject().put("target",target))
     }
     @Synchronized internal fun revokePython(){
         val target=turn?.takeIf{it.device==peer}?.request ?: remoteTurn
@@ -136,14 +149,18 @@ object Client {
     internal var delivery by mutableStateOf("")
     private val receipts=mutableStateMapOf<String,String>()
     private val order=mutableStateListOf<String>()
-    private val confirmations=linkedMapOf<String,Pair<String,Int>>()
+    private data class Receipt(val peer:String,val count:Int,val stored:Boolean) {
+        fun args()=JSONObject().put("count",count).put("stored",stored)
+    }
+    private val confirmations=linkedMapOf<String,Receipt>()
     internal fun history()=order.map { it.take(8)+" · "+receipts[it] }
-    private fun confirm(t:Turn){
+    private fun confirm(t:Turn,stored:Boolean=false){
         if(!t.resume)return
         if(peer==t.device)inbox?.forget(t.request)
-        confirmations[t.request]=t.device to t.next
+        val ack=Receipt(t.device,t.next,stored)
+        confirmations[t.request]=ack
         if(confirmations.size>4)confirmations.remove(confirmations.keys.first())
-        if(connected && peer==t.device)send("chat.received",t.request,JSONObject().put("count",t.next))
+        if(connected && peer==t.device)send("chat.received",t.request,ack.args())
     }
     private fun mark(t:Turn,state:String){
         if(t.request !in receipts){
@@ -172,6 +189,7 @@ object Client {
             receipts.clear()
             order.clear()
             delivery=""
+            lastInput=null
             contextResults.clear()
             contextPeer=peer
         }
@@ -185,7 +203,7 @@ object Client {
             if(resume && replay?.optBoolean("textPreview")==true){
                 val key="pendingReplies:$peer"
                 val local=prefs.getString(key,null).orEmpty().split(',').filterNot {
-                    cancelled[it]==peer || confirmations[it]?.first==peer
+                    cancelled[it]==peer || confirmations[it]?.peer==peer
                 }
                 inbox=ReplyInbox(local,
                     save={ ids -> prefs.edit().putString(key,ids.joinToString(",")).apply() },
@@ -202,6 +220,10 @@ object Client {
         }
         val modelsRequest=id()
         modelQuery=modelsRequest
+        historySupported=resume && replay?.optInt("historyVersion")==1
+        requestLimit=replay?.optInt("maxRequestBytes",4194304)?.coerceIn(1,8388608) ?: 4194304
+        maximumOutput = replay?.optInt("maximumOutput",32768)?.coerceIn(1,65536) ?: 32768
+        desktopFiles = resume && replay?.optBoolean("desktopFiles")==true
         if(resume && replay!=null)applyCapabilities(replay)
         turn?.let { t ->
             if(t.resume && resume && t.device==peer){
@@ -215,7 +237,7 @@ object Client {
         send("models.list",modelsRequest)
         // Idempotent replay covers a link loss immediately after the final frame.
         if(resume)confirmations.forEach { (request,ack) ->
-            if(ack.first==peer)send("chat.received",request,JSONObject().put("count",ack.second))
+            if(ack.peer==peer)send("chat.received",request,ack.args())
         }
     }
     private fun applyCapabilities(args:JSONObject){
@@ -244,6 +266,9 @@ object Client {
         desktopAgent=false
         contextWindow=0
         contextStatus=""
+        outputBudget=""
+        desktopFiles=false
+        maximumOutput=32768
         remoteTurn=""
         systemPython=false
         writeRequests=false
@@ -275,6 +300,7 @@ object Client {
         "RESUME_MISSING" -> "电脑无此回复或缓存已过期，未重新执行"
         "DUPLICATE_TURN" -> "电脑已处理过此请求，未重复执行"
         "TURN_BUSY" -> "电脑仍在生成上一轮回复"
+        "INPUT_LIMIT" -> "还原后的会话超过电脑请求上限，请压缩历史或减少图片"
         "OUTPUT_LIMIT" -> "电脑回复超过缓存上限"
         "AUTH_FAILED" -> "检查电脑端 Strata API 端口和密钥"
         "UPSTREAM_UNAVAILABLE" -> "请检查电脑上的 Strata 模型"
@@ -284,13 +310,27 @@ object Client {
         else -> "请求失败 · $code"
     }
 
-    fun stream(payload: ByteArray,conversation:String="") = flow {
-        require(payload.size <= 4194304) { "消息历史超过 4 MiB" }
-        val t = Turn(id(), Channel(128),peer,supportsResume,conversation)
+    internal fun chat(body:JSONObject,conversation:String,delivery:me.rerere.ai.provider.StepDelivery?,expectedPeer:String) = flow {
+        val packet=InputHistory.prepare(body,expectedPeer,historySupported,lastInput)
+        try {
+            stream(packet.bytes,conversation,delivery,expectedPeer,packet.snapshot).collect { emit(it) }
+        } catch(e:MissingHistory) {
+            // Only Bridge's explicit pre-admission rejection permits a single full submission.
+            check(packet.reused>0 && connected && peer==expectedPeer && historySupported)
+            lastInput=null
+            stream(body.toString().encodeToByteArray(),conversation,delivery,expectedPeer,packet.snapshot).collect { emit(it) }
+        }
+    }
+
+    internal fun stream(payload: ByteArray,conversation:String="",delivery:me.rerere.ai.provider.StepDelivery?=null,
+        expectedPeer:String=peer,input:InputHistory?=null) = flow {
+        require(payload.size <= requestLimit) { "消息超过连接上限 "+requestLimit/1048576+" MiB，请压缩历史或减少图片" }
+        val t = Turn(id(), Channel(128),peer,supportsResume,conversation,input)
         synchronized(this@Client) {
             check(connected && model.isNotBlank()) { "请先连接电脑并加载模型" }
             check(turn == null) { "已有回答正在生成" }
-            check(peer==t.device)
+            check(input==null || historySupported){"连接能力已改变，请重新发送"}
+            check(peer==t.device && peer==expectedPeer){"连接的电脑已更换，请重新发送"}
             turn = t
             generating.value=true
             val preview=t.resume && conversation.isNotBlank() && inbox!=null
@@ -301,14 +341,27 @@ object Client {
                 for (i in payload.indices step 32768) {
                     w.send("chat.part", t.request, data = payload.copyOfRange(i, minOf(i + 32768, payload.size)), seq = seq++)
                 }
-                w.send("chat.commit", t.request, JSONObject().put("length", payload.size).put("textPreview",preview), seq = seq)
+                val commit=JSONObject().put("length",payload.size).put("textPreview",preview)
+                if(input!=null)commit.put("historyVersion",1)
+                if(delivery!=null)commit.put("awaitSave",true)
+                w.send("chat.commit", t.request, commit, seq=seq)
             }
         }
         try {
             for (delta in t.output) emit(delta)
             synchronized(this@Client){
-                mark(t,"回复已收全")
-                confirm(t)
+                if(delivery==null || !t.resume){
+                    mark(t,"回复已收全")
+                    confirm(t)
+                }else{
+                    mark(t,"正文已处理 · 等待保存")
+                    delivery.defer {
+                        synchronized(this@Client){
+                            if(contextPeer==t.device)mark(t,"已保存到手机")
+                            confirm(t,stored=true)
+                        }
+                    }
+                }
             }
         } finally {
             synchronized(this@Client) {
@@ -324,7 +377,7 @@ object Client {
         if (Attachments.accept(f)) return
         if (PcImages.accept(f)) return
         val error = if (f.op == "error") errorText(f.args.optString("code")) else null
-        if (error != null && f.args.optString("code")!="CANCELLED") info = error
+        if (error != null && f.args.optString("code") !in setOf("CANCELLED","HISTORY_MISSING")) info = error
         if (f.args.optBoolean("accessRequested")) info="已发送请求，请在电脑托盘确认并重新连接"
         if(f.args.has("fullRead"))pcFullRead=f.args.optBoolean("fullRead")
         if(f.request==modelQuery && (f.op=="error" || f.op=="done")){
@@ -360,7 +413,14 @@ object Client {
             t.tools.clear()
         }
         when (f.op) {
-            "chat.accepted" -> { remoteTurn=t.request;mark(t,"电脑已收 · 等待回复") }
+            "chat.accepted" -> { t.input?.let { lastInput=it };remoteTurn=t.request;mark(t,"电脑已收 · 等待回复") }
+            "chat.budget" -> {
+                val requested=f.args.optInt("requested")
+                val budget=f.args.optInt("budget")
+                val what=if(f.args.optBoolean("checkpoint"))"摘要" else "回复"
+                outputBudget=if(budget<requested) "$what · 申请 $requested，受上下文限制为 $budget tokens"
+                    else "$what · 输出预算 $budget tokens"
+            }
             "chat.mcp" -> info = "Strata 正在使用电脑 MCP"
             "chat.recovered" -> contextStatus="已从电脑缓存续接未送达的历史"
             "chat.context" -> contextStatus=when(f.args.optString("state")){
@@ -391,6 +451,12 @@ object Client {
                 if(turn!==t)return
                 turn=null
                 if(remoteTurn==t.request)remoteTurn=""
+                if(f.op=="error" && t.next==1 && t.input!=null && f.args.optString("code")=="HISTORY_MISSING"){
+                    inbox?.forget(t.request)
+                    mark(t,"电脑历史已清空 · 正在完整同步")
+                    t.output.close(MissingHistory())
+                    return
+                }
                 if(f.args.optString("code") in setOf("CANCELLED","TURN_BUSY","RESUME_MISSING")){
                     inbox?.forget(t.request)
                 }

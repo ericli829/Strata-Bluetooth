@@ -5,6 +5,7 @@ import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.FlowCollector
+import kotlinx.coroutines.flow.buffer
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.launch
@@ -57,6 +58,36 @@ class AgentLoopTest {
         request: AgentRequest = request(),
         hooks: AgentHooks = this.hooks,
     ) = runAgent(request, hooks).toList()
+
+    @Test
+    fun failedStorageDoesNotAcknowledgeOrExecuteTools() = runTest {
+        var acknowledged = false
+        var ran = false
+        val delivery = me.rerere.ai.provider.StepDelivery()
+        val gated = object : AgentHooks by hooks {
+            override suspend fun prepareStep(messages: List<UIMessage>) =
+                StepRequest(messages, TextGenerationParams(model = model, delivery = delivery))
+        }
+        val search = tool("search") {
+            ran = true
+            listOf(UIMessagePart.Text("result"))
+        }
+        provider.stream {
+            toolCall("first", "search", "{}")
+            finish()
+            delivery.defer { acknowledged = true }
+        }
+        try {
+            runAgent(request(tools = listOf(search)), gated).buffer().collect { event ->
+                if (event is AgentEvent.MessageUpdated && event.delivery != null) throw IOException("storage full")
+            }
+            error("Missing storage failure")
+        } catch (e: IOException) {
+            assertEquals("storage full", e.message)
+        }
+        assertFalse(acknowledged)
+        assertFalse(ran)
+    }
 
     // 模拟会改内容的输出转换：给这一步新增的文本加后缀，之前步骤的文本不能被重复处理，也不能漏掉
     private val suffixHooks = object : AgentHooks by hooks {

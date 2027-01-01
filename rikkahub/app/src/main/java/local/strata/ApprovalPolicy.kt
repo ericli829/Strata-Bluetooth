@@ -41,6 +41,7 @@ internal object Policy {
     }
     fun set(c:Context,name:String,mode:Approval?) {
         store(c).edit().putString(key(name),mode?.name).apply()
+        if(name in setOf("default","pc_files") && this.mode(c,"pc_files")==Approval.MANUAL)Client.revokeFiles()
         revision++
     }
     fun custom(c:Context,name:String)=store(c).contains(key(name))

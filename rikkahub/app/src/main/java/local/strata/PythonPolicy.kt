@@ -96,7 +96,7 @@ internal object PythonPolicy {
 internal fun PythonSettings(){
     val mode=remember(PythonPolicy.revision,Client.peer){PythonPolicy.mode()}
     Text("系统 Python · 当前电脑",style=MaterialTheme.typography.titleSmall)
-    Text("本轮和限时模式首次运行需确认。始终允许请在审核代码时选择。授权可运行不同代码，具有 Windows 账户权限。")
+    Text("本轮和限时模式首次运行需确认。始终允许请在审核代码时选择。系统 Python 可联网、启动程序及改写工作区外文件，使用你的 Windows 账户权限。文件工具的写入审批不限制它。连续授权允许执行不同代码。")
     Row(Modifier.horizontalScroll(rememberScrollState())){
         PythonMode.entries.filter{it!=PythonMode.ALWAYS || mode==it}.forEach { m ->
             FilterChip(selected=mode==m,onClick={if(m!=PythonMode.ALWAYS)PythonPolicy.reset(m)},

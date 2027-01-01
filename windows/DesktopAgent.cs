@@ -116,7 +116,7 @@ partial class Strata {
     }
     internal async Task RunAgent(byte[] data,Func<string,Task> emit,CancellationToken ct,Func<byte[],Task> phone,
         Func<Task> mcp,Func<string,Task> thought,Action<string>? trace,Func<string,Task<string>> screenshot,
-        Func<string,object,byte[],Task> send,ContextCache? cache,PythonRequests python,string request="",CancellationToken pythonRevoked=default){
+        Func<string,object,byte[],Task> send,ContextCache? cache,PythonRequests python,string request="",CancellationToken pythonRevoked=default,DesktopFiles? desktopFiles=null){
         var body=JsonNode.Parse(data)!.AsObject();
         bool modern=body["desktopAgent"]?.GetValue<bool>()==true;
         if(!modern && ContextLength==0){
@@ -128,17 +128,22 @@ partial class Strata {
         var key=Guid.TryParse(body["conversation"]?.ToString(),out var id)?model+"|"+id:"";
         var lease=modern && body["strata_mcp"]?.GetValue<bool>()==true ? Math.Clamp(body["pythonLeaseMs"]?.GetValue<long>()??0L,0L,1800000L) : 0;
         var until=Environment.TickCount64+lease;
+        if(!modern || key=="" || body["desktopFiles"]?.GetValue<bool>()!=true)desktopFiles=null;
         var raw=body["messages"]!.AsArray();
-        // RikkaHub omits both sessionId and max_tokens for its structured checkpoint.
-        bool checkpoint=modern && key=="" && body["tools"]==null && body["strata_mcp"]?.GetValue<bool>()!=true &&
+        var purpose=body["purpose"]?.GetValue<string>();
+        if(purpose is not (null or "chat" or "checkpoint"))throw new InvalidDataException();
+        // Old clients had no explicit operation. New chat text can never select checkpoint mode.
+        var restricted=modern && key=="" && body["tools"]==null && body["strata_mcp"]?.GetValue<bool>()!=true;
+        if(purpose=="checkpoint" && !restricted)throw new InvalidDataException();
+        bool checkpoint=restricted && (purpose=="checkpoint" || (purpose==null &&
             raw.LastOrDefault()?["content"]?.ToString().TrimStart().StartsWith(
-                "Stop the current task and write a structured summary of the conversation so far.",StringComparison.Ordinal)==true;
+                "Stop the current task and write a structured summary of the conversation so far.",StringComparison.Ordinal)==true));
         if(checkpoint){
             body["effort"]="off";
             body["strata_mcp"]=false;
             trace?.Invoke("phone_checkpoint");
         }
-        int requested=body["max_tokens"]?.GetValue<int>()??(checkpoint?SummaryOutput:DefaultOutput);
+        int requested=checkpoint?SummaryOutput:(body["max_tokens"]?.GetValue<int>()??DefaultOutput);
         int reserve=body["strata_mcp"]?.GetValue<bool>()==true?4096:512;
         var prefix=new JsonArray();
         while(raw.Count>0 && Role(raw[0])=="system"){prefix.Add(raw[0]!.DeepClone());raw.RemoveAt(0);}
@@ -202,6 +207,8 @@ partial class Strata {
                 }
                 int budget=Budget(requested,window,measured,reserve);
                 body["max_tokens"]=budget;
+                if(modern && purpose!=null)
+                    await send("chat.budget",new{requested,budget,window,measured,checkpoint},[]);
                 trace?.Invoke($"output_budget {budget}");
                 var calls=new List<byte[]>();
                 text.Clear();
@@ -235,26 +242,39 @@ partial class Strata {
                 }
                 if(calls.Count==0)return;
                 var batch=calls.Select(c=>JsonNode.Parse(c)!.AsObject()).ToArray();
-                if(lease==0 || pythonRevoked.IsCancellationRequested || Environment.TickCount64>=until || !python.Available || batch.Any(x=>x["name"]?.ToString()!="pc_system_python")){
+                // Keep batches atomic. If any step requires a person or a phone, do not
+                // speculatively execute earlier steps and then replay them on Android.
+                bool Local(JsonObject call)=>call["name"]?.ToString() switch{
+                    "pc_files"=>desktopFiles?.Available==true,
+                    "pc_system_python"=>lease>0 && !pythonRevoked.IsCancellationRequested &&
+                        Environment.TickCount64<until && python.Available,
+                    _=>false
+                };
+                if(!batch.All(Local)){
                     foreach(var call in calls)await phone(call);
                     return;
                 }
                 var tools=new JsonArray();
                 foreach(var call in batch)tools.Add(new JsonObject{["id"]=call["id"]!.ToString(),["type"]="function",
-                    ["function"]=new JsonObject{["name"]="pc_system_python",["arguments"]=call["input"]!.ToString()}});
+                    ["function"]=new JsonObject{["name"]=call["name"]!.ToString(),["arguments"]=call["input"]!.ToString()}});
                 raw.Add(new JsonObject{["role"]="assistant",["content"]=text.ToString(),["tool_calls"]=tools});
                 for(int i=0;i<calls.Count;i++){
                     ct.ThrowIfCancellationRequested();
                     var call=batch[i];
-                    using var grant=CancellationTokenSource.CreateLinkedTokenSource(ct,pythonRevoked);
                     string result;
-                    try{
-                        result=Environment.TickCount64>=until ? """{"error":"授权已过期，未执行，请等待手机批准"}""" :
-                            await python.RunGranted(calls[i],grant.Token);
-                    }catch(Exception)when(pythonRevoked.IsCancellationRequested && !ct.IsCancellationRequested){
-                        result="""{"error":"用户已撤销 Python 授权，执行已取消。可能已有部分副作用，请勿自动重试。"}""";
+                    if(call["name"]!.ToString()=="pc_files"){
+                        result=desktopFiles!.Run(call["input"]!.ToString(),ct);
+                        trace?.Invoke("desktop_files_result");
+                    }else{
+                        using var grant=CancellationTokenSource.CreateLinkedTokenSource(ct,pythonRevoked);
+                        try{
+                            result=Environment.TickCount64>=until ? """{"error":"授权已过期，未执行，请等待手机批准"}""" :
+                                await python.RunGranted(calls[i],grant.Token);
+                        }catch(Exception)when(pythonRevoked.IsCancellationRequested && !ct.IsCancellationRequested){
+                            result="""{"error":"用户已撤销 Python 授权，执行已取消。可能已有部分副作用，请勿自动重试。"}""";
+                        }
+                        trace?.Invoke("desktop_python_result");
                     }
-                    trace?.Invoke("desktop_python_result");
                     var toolId=call["id"]!.ToString();
                     raw.Add(new JsonObject{["role"]="tool",["tool_call_id"]=toolId,["content"]=result});
                     if(i+1==calls.Count){

@@ -46,7 +46,7 @@ static class LinkTests
         using(var api=new Strata(18500,"",_=>{},mock)){
             await api.Models(ct);
             var input="""{"model":"test","desktopAgent":true,"messages":[{"role":"user","content":"question"}]}"""u8.ToArray();
-            turn=runtime.Submit("local",input,api,new Files(new()),admission.Token,textPreview:true);
+            turn=runtime.Submit("local",input,api,new Files(new()),admission.Token,textPreview:true,awaitSave:true);
             admission.Cancel();
         }
         runtime.RevokePython("previous");
@@ -61,9 +61,10 @@ static class LinkTests
         },ct);
         Assert(frames.SequenceEqual(["chat.accepted","chat.deltaone","chat.deltatwo","done"]));
         Assert(mock.Posts==1 && runtime.Active=="");
-        runtime.Confirm("local",frames.Count-1);
-        Assert(Encoding.UTF8.GetString(runtime.ReadText("local",0).Text)=="onetwo");
+        runtime.Confirm("local",frames.Count-1,stored:true);
         runtime.Confirm("local",frames.Count);
+        Assert(Encoding.UTF8.GetString(runtime.ReadText("local",0).Text)=="onetwo");
+        runtime.Confirm("local",frames.Count,stored:true);
         try{runtime.Start("local");throw new Exception("Duplicate request admitted after delivery");}
         catch(IOException e)when(e.Message=="DUPLICATE_TURN"){}
         try{runtime.ReadText("local",0);throw new Exception("Delivered payload retained");}
